@@ -1066,15 +1066,21 @@ The public NGINX E2E suite adds the matching proof
 in the existing `freeze-review-snapshot` spec, 19-project matrix):
 the same distinct-Heading scenario through real Agent HTTP PATCH,
 real human Control freeze/re-review/accept endpoints and the real
-worker, with the public site through the NGINX origin asserted at
-B (X published, W's baseline heading intact, W's pending marker
-absent) and at C (both approved values public), the authenticated
-NGINX review renderer and the exact-id internal Render review path
-exercised for both retained W snapshots, the retained
-heading-facts pointer and exact-snapshot reads proven through the
-authorized endpoint, the stale A approval durably refused, and the
-terminal publication counters, audit/outbox binding and snapshot
-byte-preservation asserted.
+ worker, with the public site through the NGINX origin asserted at
+ B (X published, W's baseline heading intact, W's pending marker
+ absent) and at C (both approved values public), the authenticated
+ NGINX review renderer exercised for W's A review before X's
+ publication (exact banner digest, coherent drift, W's overlay, X
+ absent) and for W's B review after the re-review (exact banner
+ digest, W's overlay over the B base with X's published Heading
+ visible), the exact-id internal Render review path serving both
+ retained W snapshots, the retained heading-facts pointer and
+ exact-snapshot reads proven through the authorized endpoint, the
+ stored operation-manifest digest compared with the review-read
+ value at freeze time, after the re-review and after the
+ acceptance, the stale A approval durably refused, and the terminal
+ publication counters, audit/outbox binding and snapshot
+ byte-preservation asserted.
 ## Capability-bound MCP discovery (080/1)
 
 The capability-bound MCP discovery increment (080/1) replaces the dead

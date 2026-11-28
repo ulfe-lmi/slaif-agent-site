@@ -1900,6 +1900,33 @@ test("freeze-review-snapshot-distinct-heading-re-review-publication", async ({
   expect(wReview.driftEqual).toBe(true);
   expect(xReview.driftEqual).toBe(true);
   const wPayloadBefore = payloadHash(wReview.id);
+  // The review-read manifest digests agree with the stored companion
+  // rows (captured here as the preservation values for the whole
+  // round: re-review and acceptance must not change them).
+  const wManifest = wReview.manifestDigest;
+  const xManifest = xReview.manifestDigest;
+  const storedManifestDigest = (id: string): string =>
+    psql(
+      project,
+      `SELECT manifest_digest FROM control.review_operation_manifest
+        WHERE snapshot_id = '${id}'`,
+    );
+  expect(storedManifestDigest(wReview.id)).toBe(wManifest);
+  expect(storedManifestDigest(xReview.id)).toBe(xManifest);
+
+  // The real authenticated NGINX review renderer for W's A review:
+  // the exact banner digest, coherent drift, W's overlay rendered,
+  // X's other-workspace overlay absent.
+  await page.goto(`/review/${wWs}/`);
+  const reviewBanner = page.locator(".review-banner");
+  await expect(reviewBanner).toHaveAttribute("data-review-digest", wReview.digest);
+  await expect(reviewBanner).toHaveAttribute("data-review-equal", "true");
+  await expect(page.locator("main.renderer-surface")).toHaveAttribute(
+    "data-render-mode",
+    "review",
+  );
+  await expect(page.getByRole("heading", { name: W_TEXT, exact: true })).toBeVisible();
+  await expect(page.getByText(X_TEXT, { exact: true })).toHaveCount(0);
   expect(
     psql(
       project,
@@ -2079,6 +2106,26 @@ test("freeze-review-snapshot-distinct-heading-re-review-publication", async ({
         FROM control.review_snapshot WHERE id = '${wReview.id}'`,
     ),
   ).toBe("t");
+  // The stored A manifest digest is unchanged by the re-review, and
+  // the new B companion matches the review read.
+  expect(storedManifestDigest(wReview.id)).toBe(wManifest);
+  const w2Manifest = w2Review.manifestDigest;
+  expect(storedManifestDigest(w2Review.id)).toBe(w2Manifest);
+
+  // The real authenticated NGINX review renderer now follows the
+  // trusted pointer to the B review: the exact banner digest,
+  // coherent drift, W's overlay over the B base with X's published
+  // Heading visible.
+  await page.goto(`/review/${wWs}/`);
+  const reviewBanner2 = page.locator(".review-banner");
+  await expect(reviewBanner2).toHaveAttribute("data-review-digest", w2Review.digest);
+  await expect(reviewBanner2).toHaveAttribute("data-review-equal", "true");
+  await expect(page.locator("main.renderer-surface")).toHaveAttribute(
+    "data-render-mode",
+    "review",
+  );
+  await expect(page.getByRole("heading", { name: W_TEXT, exact: true })).toBeVisible();
+  await expect(page.getByText(X_TEXT, { exact: true })).toHaveCount(1);
 
   // The exact-id internal Render review path serves BOTH frozen
   // reviews: the earlier A review (W pending only) and the B review
@@ -2221,6 +2268,10 @@ test("freeze-review-snapshot-distinct-heading-re-review-publication", async ({
         WHERE snapshot_id IN ('${wReview.id}','${w2Review.id}')`,
     ),
   ).toBe("2");
+  // Both stored manifest digests remain exactly their captured
+  // values after acceptance.
+  expect(storedManifestDigest(wReview.id)).toBe(wManifest);
+  expect(storedManifestDigest(w2Review.id)).toBe(w2Manifest);
 
   // Public origin through NGINX: BOTH approved values are public.
   const publicSite = await page.request.get(`/s/${siteKey}`);
