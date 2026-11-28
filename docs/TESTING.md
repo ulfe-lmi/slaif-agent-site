@@ -1016,6 +1016,65 @@ Render review path is exercised for the earlier frozen A review
 after the trusted pointer moved to B (and for the B review): the
 earlier frozen page remains available through the existing
 authorized route, with no new public history UI.
+
+## Independent Heading publication after re-review (084/2)
+
+The independent-Heading publication increment (084/2) proves the
+positive path after an immutable review went stale: two same-site
+workspaces edit DISTINCT Heading rows, a sibling publishes first,
+and the stale workspace's authorized re-review publishes its own
+edit on top of the new revision.
+
+`test_same_workspace_re_review.py` adds the focused native test
+`test_distinct_heading_re_review_positive_publication` on the
+disposable cluster (the module runs unfiltered in the existing
+PostgreSQL 14..18 Group B batch, alongside the 084/1 overlap proof
+which still reaches `BASE_ROW_CHANGED`): a page with two existing
+Heading rows at canonical revision A; two Agent workspaces W and X
+with bounded capabilities issued through real human Control; real
+Agent HTTP PATCH of one distinct Heading per workspace; real
+freeze of both at A through the human definer and the real worker,
+proving the distinct A snapshots each show only their own edit and
+the retained Heading facts decoded and compared field by field
+(operation, family, component, row versions, props before/after,
+principal). Approving X through real human Control and the real
+worker advances the canonical revision once to B with exactly X's
+row applied; W's row and the public projection stay at the
+baseline. W's A-snapshot approval attempt then fails durably with
+`SITE_REVISION_CHANGED` with zero publication, zero outbox and
+zero canonical mutation, while W's pending work and original
+snapshot survive. The authorized human re-review of W preserves the
+workspace, first-touch evidence and pending operation identity,
+moves the trusted pointer to a B snapshot showing X's published
+Heading and W's pending Heading (retained facts bound to the new
+snapshot, prior snapshot, digests and facts byte-retained,
+exact-snapshot reads working), and the old approval is refused
+without creating a new job. Approving W's B snapshot with its
+exact current identity and both digests reaches the real worker's
+SUCCEEDED terminal under the existing whole-session conflict
+policy: the revision advances once from B to C, the real public
+render shows both approved values, W's row version changes once
+(1 -> 2) while X's canonical row and version remain exactly as at
+B, W's operation is consumed, exactly one W `audit.promotion` and
+one `control.cache_outbox` event correspond to the approved
+operation and the B-to-C transition, and both immutable W
+snapshots with their retained facts remain unchanged after
+acceptance.
+
+The public NGINX E2E suite adds the matching proof
+(`freeze-review-snapshot-distinct-heading-re-review-publication`
+in the existing `freeze-review-snapshot` spec, 19-project matrix):
+the same distinct-Heading scenario through real Agent HTTP PATCH,
+real human Control freeze/re-review/accept endpoints and the real
+worker, with the public site through the NGINX origin asserted at
+B (X published, W's baseline heading intact, W's pending marker
+absent) and at C (both approved values public), the authenticated
+NGINX review renderer and the exact-id internal Render review path
+exercised for both retained W snapshots, the retained
+heading-facts pointer and exact-snapshot reads proven through the
+authorized endpoint, the stale A approval durably refused, and the
+terminal publication counters, audit/outbox binding and snapshot
+byte-preservation asserted.
 ## Capability-bound MCP discovery (080/1)
 
 The capability-bound MCP discovery increment (080/1) replaces the dead
