@@ -1832,3 +1832,455 @@ test("freeze-review-snapshot-same-workspace-overlap-re-review", async ({ page })
 
   expect(failures(), "unexpected browser failure category").toEqual([]);
 });
+
+test("freeze-review-snapshot-distinct-heading-re-review-publication", async ({
+  page,
+}) => {
+  test.setTimeout(900_000);
+  const credential = secrets();
+  const project = composeProject();
+  const failures = observe(page);
+  const W_TEXT = "084/2 W distinct edit";
+  const X_TEXT = "084/2 X distinct edit";
+  const B_BASELINE = "084/2 baseline B";
+
+  await login(page, credential);
+  await expectAdminUsable(page);
+  const { siteId, siteKey } = seedCoherenceSite(project);
+  // The 084/2 proof needs TWO Heading rows on the page: the seeded one
+  // (W's target) plus a second distinct row (X's target).
+  const firstHeading = psql(
+    project,
+    `SELECT id FROM content.page_composition_base
+      WHERE site_id = '${siteId}' AND component_type = 'Heading'`,
+  );
+  expect(firstHeading).toMatch(/^[0-9a-f-]{36}$/i);
+  const secondHeading = crypto.randomUUID();
+  psql(
+    project,
+    `INSERT INTO content.page_composition_base
+       (id, site_id, page_id, component_type, schema_version, parent_id,
+        slot_key, order_key, props)
+     SELECT '${secondHeading}'::uuid, site_id, page_id, 'Heading', '1',
+             parent_id, 'default', 1,
+             '{"level":1,"text":"${B_BASELINE}"}'::jsonb
+     FROM content.page_composition_base WHERE id = '${firstHeading}'`,
+  );
+  const A = siteRevision(project, siteId);
+  expect(A).toBe(0);
+  const csrf = await adminCsrf(page);
+  const payloadHash = (id: string): string =>
+    psql(
+      project,
+      `SELECT encode(sha256(convert_to(
+         control.slaif_canonical_jsonb_text(payload), 'UTF8')), 'hex')
+        FROM control.review_snapshot WHERE id = '${id}'`,
+    );
+
+  // ------------------- W and X edit DISTINCT Heading rows at A
+  const wWs = await createAgentWorkspace(page, siteId, `084/2 W ${randomHex(4)}`);
+  const wToken = await createCapability(page, siteId, wWs);
+  const xWs = await createAgentWorkspace(page, siteId, `084/2 X ${randomHex(4)}`);
+  const xToken = await createCapability(page, siteId, xWs);
+  await patchAgentComponent(page, firstHeading, wToken, { level: 2, text: W_TEXT }, 1);
+  await patchAgentComponent(page, secondHeading, xToken, { level: 1, text: X_TEXT }, 1);
+
+  // Human freezes both against A (real human definer + worker).
+  const frozenW = await freezeWorkspace(page, siteId, wWs);
+  expect(frozenW.status).toBe(202);
+  const frozenX = await freezeWorkspace(page, siteId, xWs);
+  expect(frozenX.status).toBe(202);
+  await waitForReview(page, project, siteId, wWs);
+  await waitForReview(page, project, siteId, xWs);
+
+  const wReview = await reviewSnapshot(page, siteId, wWs);
+  const xReview = await reviewSnapshot(page, siteId, xWs);
+  expect(wReview.baseSiteRevision).toBe(A);
+  expect(xReview.baseSiteRevision).toBe(A);
+  expect(wReview.driftEqual).toBe(true);
+  expect(xReview.driftEqual).toBe(true);
+  const wPayloadBefore = payloadHash(wReview.id);
+  // The review-read manifest digests agree with the stored companion
+  // rows (captured here as the preservation values for the whole
+  // round: re-review and acceptance must not change them).
+  const wManifest = wReview.manifestDigest;
+  const xManifest = xReview.manifestDigest;
+  const storedManifestDigest = (id: string): string =>
+    psql(
+      project,
+      `SELECT manifest_digest FROM control.review_operation_manifest
+        WHERE snapshot_id = '${id}'`,
+    );
+  expect(storedManifestDigest(wReview.id)).toBe(wManifest);
+  expect(storedManifestDigest(xReview.id)).toBe(xManifest);
+
+  // The real authenticated NGINX review renderer for W's A review:
+  // the exact banner digest, coherent drift, W's overlay rendered,
+  // X's other-workspace overlay absent.
+  await page.goto(`/review/${wWs}/`);
+  const reviewBanner = page.locator(".review-banner");
+  await expect(reviewBanner).toHaveAttribute("data-review-digest", wReview.digest);
+  await expect(reviewBanner).toHaveAttribute("data-review-equal", "true");
+  await expect(page.locator("main.renderer-surface")).toHaveAttribute(
+    "data-render-mode",
+    "review",
+  );
+  await expect(page.getByRole("heading", { name: W_TEXT, exact: true })).toBeVisible();
+  await expect(page.getByText(X_TEXT, { exact: true })).toHaveCount(0);
+  expect(
+    psql(
+      project,
+      `SELECT jsonb_path_exists(payload,
+         '$.page_compositions[*] ? (@.id == "${firstHeading}"
+           && @.props.text == "${W_TEXT}")')
+        FROM control.review_snapshot WHERE id = '${wReview.id}'`,
+    ),
+  ).toBe("t");
+  // W's snapshot does NOT carry X's other-row edit.
+  expect(
+    psql(
+      project,
+      `SELECT jsonb_path_exists(payload,
+         '$.page_compositions[*] ? (@.id == "${secondHeading}"
+           && @.props.text == "${X_TEXT}")')
+        FROM control.review_snapshot WHERE id = '${wReview.id}'`,
+    ),
+  ).toBe("f");
+  expect(
+    psql(
+      project,
+      `SELECT jsonb_path_exists(payload,
+         '$.page_compositions[*] ? (@.id == "${secondHeading}"
+           && @.props.text == "${X_TEXT}")')
+        FROM control.review_snapshot WHERE id = '${xReview.id}'`,
+    ),
+  ).toBe("t");
+
+  // ------------------------- approve X: canonical B reflects X only
+  await acceptWorkspace(page, siteId, xWs);
+  const B = siteRevision(project, siteId);
+  expect(B).toBe(A + 1);
+  expect(
+    psql(
+      project,
+      `SELECT (props ->> 'text') || '|' || row_version::text
+        FROM content.page_composition_base WHERE id = '${secondHeading}'`,
+    ),
+  ).toBe(`${X_TEXT}|2`);
+  // W's distinct row is untouched at B.
+  expect(
+    psql(
+      project,
+      `SELECT (props ->> 'text') || '|' || row_version::text
+        FROM content.page_composition_base WHERE id = '${firstHeading}'`,
+    ),
+  ).toBe(`Freeze coherence|1`);
+
+  // Public origin through NGINX at B: X's approved value is
+  // public, W's original baseline heading still renders, and W's
+  // pending edit is absent (the pending marker never reaches the
+  // public surface).
+  const publicSiteB = await page.request.get(`/s/${siteKey}`);
+  expect(publicSiteB.status()).toBe(200);
+  const publicHtmlB = await publicSiteB.text();
+  expect(publicHtmlB).toContain(X_TEXT);
+  expect(publicHtmlB).toContain("Freeze coherence");
+  expect(publicHtmlB).not.toContain(W_TEXT);
+
+  const auditBefore = Number(psql(project, `SELECT count(*) FROM audit.promotion`));
+  const outboxBefore = Number(
+    psql(project, `SELECT count(*) FROM control.cache_outbox`),
+  );
+
+  // W's A-snapshot approval fails durably at the site-revision gate.
+  const staleAccept = await page.request.post(
+    `/api/control/v1/sites/${siteId}/workspaces/${wWs}/accept/`,
+    {
+      headers: { "X-CSRF-Token": csrf, "Idempotency-Key": crypto.randomUUID() },
+      data: {
+        snapshot_id: wReview.id,
+        digest: wReview.digest,
+        manifest_digest: wReview.manifestDigest,
+        acknowledge_summary: true,
+      },
+    },
+  );
+  expect(staleAccept.status()).toBe(202);
+  expect(await pollWorkspaceStatus(page, siteId, wWs, ["REVIEW"], 240_000)).toBe(
+    "REVIEW",
+  );
+  expect(
+    psql(
+      project,
+      `SELECT status || '|' || coalesce(error, '') FROM control.review_job
+        WHERE workspace_id = '${wWs}' AND job_kind = 'ACCEPT'
+        ORDER BY created_at DESC LIMIT 1`,
+    ),
+  ).toBe("FAILED|SITE_REVISION_CHANGED");
+  expect(siteRevision(project, siteId)).toBe(B);
+  expect(
+    psql(
+      project,
+      `SELECT (props ->> 'text') || '|' || row_version::text
+        FROM content.page_composition_base WHERE id = '${firstHeading}'`,
+    ),
+  ).toBe(`Freeze coherence|1`);
+  expect(Number(psql(project, `SELECT count(*) FROM audit.promotion`))).toBe(
+    auditBefore,
+  );
+  expect(Number(psql(project, `SELECT count(*) FROM control.cache_outbox`))).toBe(
+    outboxBefore,
+  );
+  // W's pending work and its original snapshot survive.
+  expect(
+    psql(
+      project,
+      `SELECT review_snapshot_id::text FROM control.workspace WHERE id = '${wWs}'`,
+    ),
+  ).toBe(wReview.id);
+
+  // ------------------------------ the real human re-review of W (verified)
+  const reReviewUrl = `/api/control/v1/sites/${siteId}/workspaces/${wWs}/re-review/`;
+  const reReview = await page.request.post(reReviewUrl, {
+    headers: { "X-CSRF-Token": csrf, "Idempotency-Key": crypto.randomUUID() },
+    data: { snapshot_id: wReview.id },
+  });
+  expect(reReview.status()).toBe(202);
+  const reReviewBody = (await reReview.json()) as { job_id: string; status: string };
+  expect(reReviewBody.status).toBe("FREEZING");
+  await waitForReReviewCompletion(page, project, wWs, wReview.id);
+
+  const snapshotIds = psql(
+    project,
+    `SELECT id FROM control.review_snapshot
+      WHERE workspace_id = '${wWs}' ORDER BY created_at, id`,
+  )
+    .split("\n")
+    .filter(Boolean);
+  expect(snapshotIds).toHaveLength(2);
+  const w2Review = await reviewSnapshot(page, siteId, wWs);
+  expect(w2Review.id).not.toBe(wReview.id);
+  expect(w2Review.baseSiteRevision).toBe(B);
+  expect(w2Review.driftEqual).toBe(true);
+  expect(
+    psql(
+      project,
+      `SELECT review_snapshot_id::text FROM control.workspace WHERE id = '${wWs}'`,
+    ),
+  ).toBe(w2Review.id);
+  expect(
+    psql(
+      project,
+      `SELECT digest = encode(sha256(convert_to(
+         control.slaif_canonical_jsonb_text(payload), 'UTF8')), 'hex')
+        FROM control.review_snapshot WHERE id = '${w2Review.id}'`,
+    ),
+  ).toBe("t");
+  // W's B snapshot carries BOTH values: W's pending distinct edit plus
+  // X's already-published edit (the whole-workspace base at B).
+  expect(
+    psql(
+      project,
+      `SELECT jsonb_path_exists(payload,
+         '$.page_compositions[*] ? (@.id == "${firstHeading}"
+           && @.props.text == "${W_TEXT}")')
+        FROM control.review_snapshot WHERE id = '${w2Review.id}'`,
+    ),
+  ).toBe("t");
+  expect(
+    psql(
+      project,
+      `SELECT jsonb_path_exists(payload,
+         '$.page_compositions[*] ? (@.id == "${secondHeading}"
+           && @.props.text == "${X_TEXT}")')
+        FROM control.review_snapshot WHERE id = '${w2Review.id}'`,
+    ),
+  ).toBe("t");
+  // The A snapshot and its stored payload are retained byte-for-byte.
+  expect(payloadHash(wReview.id)).toBe(wPayloadBefore);
+  expect(
+    psql(
+      project,
+      `SELECT digest = encode(sha256(convert_to(
+         control.slaif_canonical_jsonb_text(payload), 'UTF8')), 'hex')
+        FROM control.review_snapshot WHERE id = '${wReview.id}'`,
+    ),
+  ).toBe("t");
+  // The stored A manifest digest is unchanged by the re-review, and
+  // the new B companion matches the review read.
+  expect(storedManifestDigest(wReview.id)).toBe(wManifest);
+  const w2Manifest = w2Review.manifestDigest;
+  expect(storedManifestDigest(w2Review.id)).toBe(w2Manifest);
+
+  // The real authenticated NGINX review renderer now follows the
+  // trusted pointer to the B review: the exact banner digest,
+  // coherent drift, W's overlay over the B base with X's published
+  // Heading visible.
+  await page.goto(`/review/${wWs}/`);
+  const reviewBanner2 = page.locator(".review-banner");
+  await expect(reviewBanner2).toHaveAttribute("data-review-digest", w2Review.digest);
+  await expect(reviewBanner2).toHaveAttribute("data-review-equal", "true");
+  await expect(page.locator("main.renderer-surface")).toHaveAttribute(
+    "data-render-mode",
+    "review",
+  );
+  await expect(page.getByRole("heading", { name: W_TEXT, exact: true })).toBeVisible();
+  await expect(page.getByText(X_TEXT, { exact: true })).toHaveCount(1);
+
+  // The exact-id internal Render review path serves BOTH frozen
+  // reviews: the earlier A review (W pending only) and the B review
+  // (W pending + X published).
+  const adminSession = (await page.context().cookies()).find(
+    (cookie) => cookie.name === "slaif_session",
+  );
+  if (!adminSession) throw new Error("admin session cookie missing");
+  const aRender = internalRenderReview(project, adminSession.value, wReview.id);
+  expect(aRender.status).toBe(200);
+  expect(aRender.body?.render_mode).toBe("review");
+  const aTexts = compositionHeadingTexts(aRender.body?.composition.nodes ?? []);
+  expect(aTexts).toContain(W_TEXT);
+  expect(aTexts).not.toContain(X_TEXT);
+  const bRender = internalRenderReview(project, adminSession.value, w2Review.id);
+  expect(bRender.status).toBe(200);
+  expect(bRender.body?.render_mode).toBe("review");
+  const bTexts = compositionHeadingTexts(bRender.body?.composition.nodes ?? []);
+  expect(bTexts).toContain(W_TEXT);
+  expect(bTexts).toContain(X_TEXT);
+
+  // Retained Heading facts: the pointer read and the exact prior
+  // snapshot read agree (W reviewed its one distinct operation).
+  const effectsNow = await page.request.get(
+    `/api/control/v1/sites/${siteId}/workspaces/${wWs}/review/heading-effects/`,
+  );
+  expect(effectsNow.status()).toBe(200);
+  const effectsNowBody = (await effectsNow.json()) as {
+    status: string;
+    snapshot_id: string;
+    facts: unknown[];
+  };
+  expect(effectsNowBody.status).toBe("captured");
+  expect(effectsNowBody.snapshot_id).toBe(w2Review.id);
+  const effectsOld = await page.request.get(
+    `/api/control/v1/sites/${siteId}/workspaces/${wWs}/review/heading-effects/` +
+      `?snapshot_id=${wReview.id}`,
+  );
+  expect(effectsOld.status()).toBe(200);
+  const effectsOldBody = (await effectsOld.json()) as {
+    status: string;
+    snapshot_id: string;
+    facts: unknown[];
+  };
+  expect(effectsOldBody.status).toBe("captured");
+  expect(effectsOldBody.snapshot_id).toBe(wReview.id);
+  expect(effectsOldBody.facts).toEqual(effectsNowBody.facts);
+
+  // ------------------------- the old identity is refused without a job
+  const acceptJobCount = () =>
+    Number(
+      psql(
+        project,
+        `SELECT count(*) FROM control.review_job
+          WHERE workspace_id = '${wWs}' AND job_kind = 'ACCEPT'`,
+      ),
+    );
+  const jobsBeforeOld = acceptJobCount();
+  const oldIdentity = await page.request.post(
+    `/api/control/v1/sites/${siteId}/workspaces/${wWs}/accept/`,
+    {
+      headers: { "X-CSRF-Token": csrf, "Idempotency-Key": crypto.randomUUID() },
+      data: {
+        snapshot_id: wReview.id,
+        digest: wReview.digest,
+        manifest_digest: wReview.manifestDigest,
+        acknowledge_summary: true,
+      },
+    },
+  );
+  expect(oldIdentity.status()).toBe(404);
+  expect(acceptJobCount()).toBe(jobsBeforeOld);
+
+  // --------------------- approving W's B snapshot publishes both
+  const w2Accept = await page.request.post(
+    `/api/control/v1/sites/${siteId}/workspaces/${wWs}/accept/`,
+    {
+      headers: { "X-CSRF-Token": csrf, "Idempotency-Key": crypto.randomUUID() },
+      data: {
+        snapshot_id: w2Review.id,
+        digest: w2Review.digest,
+        manifest_digest: w2Review.manifestDigest,
+        acknowledge_summary: true,
+      },
+    },
+  );
+  expect(w2Accept.status()).toBe(202);
+  expect(await pollWorkspaceStatus(page, siteId, wWs, ["ACCEPTED"], 240_000)).toBe(
+    "ACCEPTED",
+  );
+  const C = siteRevision(project, siteId);
+  expect(C).toBe(B + 1);
+  // Canonical C carries BOTH approved values: W's distinct row applied
+  // exactly once (1 -> 2), X's row exactly as at B (2).
+  expect(
+    psql(
+      project,
+      `SELECT (props ->> 'text') || '|' || row_version::text
+        FROM content.page_composition_base WHERE id = '${firstHeading}'`,
+    ),
+  ).toBe(`${W_TEXT}|2`);
+  expect(
+    psql(
+      project,
+      `SELECT (props ->> 'text') || '|' || row_version::text
+        FROM content.page_composition_base WHERE id = '${secondHeading}'`,
+    ),
+  ).toBe(`${X_TEXT}|2`);
+  // Exactly one W publication audit + one outbox event, bound to the
+  // approved W op and the B->C transition.
+  expect(Number(psql(project, `SELECT count(*) FROM audit.promotion`))).toBe(
+    auditBefore + 1,
+  );
+  expect(Number(psql(project, `SELECT count(*) FROM control.cache_outbox`))).toBe(
+    outboxBefore + 1,
+  );
+  expect(
+    psql(
+      project,
+      `SELECT snapshot_id::text || '|' || base_site_revision::text || '|'
+             || new_canonical_revision::text || '|' || committed_operations::text
+        FROM audit.promotion WHERE workspace_id = '${wWs}'`,
+    ),
+  ).toBe(`${w2Review.id}|${B}|${C}|1`);
+  // The W workspace is terminal and its pending op is consumed.
+  expect(
+    psql(
+      project,
+      `SELECT count(*) FROM control.review_job
+        WHERE workspace_id = '${wWs}' AND job_kind = 'ACCEPT'
+          AND status = 'SUCCEEDED'`,
+    ),
+  ).toBe("1");
+  // Both W snapshots and their facts remain after acceptance.
+  expect(payloadHash(wReview.id)).toBe(wPayloadBefore);
+  expect(
+    psql(
+      project,
+      `SELECT count(*) FROM control.heading_review_retention
+        WHERE snapshot_id IN ('${wReview.id}','${w2Review.id}')`,
+    ),
+  ).toBe("2");
+  // Both stored manifest digests remain exactly their captured
+  // values after acceptance.
+  expect(storedManifestDigest(wReview.id)).toBe(wManifest);
+  expect(storedManifestDigest(w2Review.id)).toBe(w2Manifest);
+
+  // Public origin through NGINX: BOTH approved values are public.
+  const publicSite = await page.request.get(`/s/${siteKey}`);
+  expect(publicSite.status()).toBe(200);
+  const publicHtml = await publicSite.text();
+  expect(publicHtml).toContain(W_TEXT);
+  expect(publicHtml).toContain(X_TEXT);
+  expect(publicHtml).not.toContain(B_BASELINE);
+  expect(publicHtml).not.toContain("Freeze coherence");
+
+  expect(failures(), "unexpected browser failure category").toEqual([]);
+});

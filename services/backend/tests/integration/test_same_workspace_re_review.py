@@ -22,20 +22,34 @@ owner reads observe the exact evidence only.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import asyncpg
+import httpx
 import pytest
 from conftest import AgentSiteDatabase
+from pydantic import SecretStr
+from slaif_agent_site.agent_api.app import create_app as create_agent_app
+from slaif_agent_site.agent_api.config import (
+    AgentDatabaseMode,
+    AgentDatabaseSettings,
+)
 from slaif_agent_site.bootstrap.service import (
     BootstrapStateError,
     downgrade,
 )
+from slaif_agent_site.config import ServiceSettings
 from slaif_agent_site.db.connections import owner_connection
 from slaif_agent_site.db.migrations import run_migration
+from slaif_agent_site.render_api.projection import (
+    RenderPageRequest,
+    RenderProjectionService,
+)
 from slaif_agent_site.review_worker.accept_job import MediaBoundary, run_accept_job
 from slaif_agent_site.review_worker.freeze_job import run_freeze_job
 from sqlalchemy.exc import DBAPIError
@@ -61,6 +75,7 @@ from test_real_human_accept import (
     _media_settings,
     _seed_site,
 )
+from test_render_projection_integration import _RenderAdapter
 
 
 def _values(rows: list[Any]) -> list[tuple[Any, ...]]:
@@ -132,6 +147,28 @@ def _props_obj(value: Any) -> dict[str, Any]:
         parsed: dict[str, Any] = json.loads(value)
         return parsed
     return dict(value)
+
+
+def _facts_list(value: Any) -> list[dict[str, Any]]:
+    """Retained Heading facts arrive as jsonb or its JSON text form."""
+    if isinstance(value, str):
+        parsed: list[dict[str, Any]] = json.loads(value)
+        return [dict(fact) for fact in parsed]
+    return [dict(fact) for fact in value]
+
+
+async def _capability_internal_id(database: AgentSiteDatabase, public_id: str) -> UUID:
+    """The internal capability row id behind a public capability id."""
+
+    async with owner_connection(
+        database.settings.resolved_owner_dsn(), expected_database=database.name
+    ) as owner:
+        row = await owner.fetchrow(
+            "SELECT id FROM control.capability WHERE public_id = $1",
+            public_id,
+        )
+    assert row is not None
+    return UUID(str(row["id"]))
 
 
 async def _revision(database: AgentSiteDatabase, site_id: UUID) -> int:
@@ -1465,4 +1502,765 @@ async def test_re_review_downgrade_safe_rollback_single_snapshot(
             )
             assert str(after["version_num"]) == "081_001"
     finally:
+        await pool.close()
+
+
+# ---------------------------------------------------------------------
+# 084/2 A: two same-site workspaces edit DISTINCT Headings; the
+# positive path after a prior immutable review went stale.
+#
+# W and X edit different seeded Headings at canonical revision A
+# through real Agent HTTP PATCH (distinct capabilities, distinct
+# operations), both freeze against A, X publishes B, and W's A
+# approval fails durably with SITE_REVISION_CHANGED.  A real human
+# re-review of W re-freezes W against B (both snapshots retained),
+# and W's B approval - with no overlapping first-touched row -
+# reaches the existing whole-session conflict_policy="error"
+# promotion boundary as a SUCCESS: canonical C, both approved
+# values public, W's row advanced exactly once, X's row untouched,
+# W's operation consumed, one W publication audit + cache event for
+# the B-to-C transition, and both immutable W snapshots with their
+# retained facts byte-for-byte.
+# ---------------------------------------------------------------------
+
+
+def _agent_settings_0842(
+    database: AgentSiteDatabase, media_root: Path
+) -> AgentDatabaseSettings:
+    login, password = database.credentials["slaif_agent_runtime"]
+    host = quote(str(database.connection_parameters["host"]), safe="[]:.")
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return AgentDatabaseSettings(
+        mode=AgentDatabaseMode.TEST,
+        dsn=SecretStr(
+            f"postgresql://{quote(login, safe='')}:{quote(password, safe='')}@"
+            f"{host}:{database.connection_parameters['port']}/{database.name}"
+        ),
+        dsn_file=None,
+        media_root=media_root,
+        expected_database=database.name,
+        expected_login=login,
+        pool_min_size=1,
+        pool_max_size=2,
+        application_name="agent-0842-http",
+    )
+
+
+async def _canonical_heading_texts(
+    database: AgentSiteDatabase, site_key: str
+) -> list[str]:
+    """The shared public projection engine on the canonical rows."""
+
+    public_pool = await database.role_pool("slaif_public_reader")
+    try:
+        service = RenderProjectionService(_RenderAdapter(public_pool))
+        projection = await service.canonical(
+            RenderPageRequest(authority="localhost", path=f"/s/{site_key}/")
+        )
+    finally:
+        await public_pool.close()
+
+    assert projection.route_kind == "page"
+
+    def walk(nodes: Any) -> list[str]:
+        texts: list[str] = []
+        for node in nodes:
+            if node.component_type == "Heading" and isinstance(
+                node.props.get("text"), str
+            ):
+                texts.append(str(node.props["text"]))
+            if node.children:
+                texts.extend(walk(node.children))
+        return texts
+
+    return walk(projection.composition.nodes)
+
+
+async def _stored_payload_hash(database: AgentSiteDatabase, snapshot_id: UUID) -> str:
+    async with owner_connection(
+        database.settings.resolved_owner_dsn(), expected_database=database.name
+    ) as owner:
+        text = await owner.fetchval(
+            "SELECT control.slaif_canonical_jsonb_text(payload) "
+            "FROM control.review_snapshot WHERE id = $1",
+            snapshot_id,
+        )
+    return hashlib.sha256(str(text).encode()).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_distinct_heading_re_review_positive_publication(
+    agent_site_database: AgentSiteDatabase, tmp_path: Path
+) -> None:
+    """084/2 criteria 1-4: the positive path after a stale review."""
+
+    database = agent_site_database
+    media_root = tmp_path / "media"
+    ids = await _seed_site(database, media_root=media_root, with_ops=False)
+    pool = await _worker_pool(database)
+    boundary = MediaBoundary(settings=_media_settings(database, media_root))
+    adapter, client = await _control_http(database)
+    agent_app = create_agent_app(
+        settings=ServiceSettings.for_test(),
+        database_settings=_agent_settings_0842(database, media_root),
+    )
+    owner_dsn = database.settings.resolved_owner_dsn()
+    try:
+        site_id: UUID = ids["site_id"]
+        delegator_id: UUID = ids["delegator_id"]
+        site_key = "accept-int"
+        W_TEXT = "084/2 W edit"
+        X_TEXT = "084/2 X edit"
+        heading1_id: UUID = ids["heading_id"]
+
+        # One same-site page with two existing Heading rows and
+        # identifiable initial values at canonical revision A.
+        async with owner_connection(
+            owner_dsn, expected_database=database.name
+        ) as owner:
+            heading2_id = await owner.fetchval(
+                "INSERT INTO content.page_composition_base "
+                "(id, site_id, page_id, component_type, schema_version, "
+                " parent_id, slot_key, order_key, props) "
+                "VALUES (gen_random_uuid(), $1, $2, 'Heading', '1', $3, "
+                '\'default\', 2, \'{"level":1,"text":"084/2 Baseline Two"}\''
+                "::jsonb) RETURNING id",
+                site_id,
+                ids["page_id"],
+                ids["section_id"],
+            )
+            heading2_id = UUID(str(heading2_id))
+            versions = await owner.fetch(
+                "SELECT id, row_version FROM content.page_composition_base "
+                "WHERE id IN ($1,$2) ORDER BY id",
+                heading1_id,
+                heading2_id,
+            )
+        assert len(versions) == 2
+        assert {int(row["row_version"]) for row in versions} == {1}
+        A = await _revision(database, site_id)
+        assert A == 0
+
+        async with agent_app.router.lifespan_context(agent_app):
+            agent_client = httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=agent_app),
+                base_url="http://agent.test",
+            )
+            try:
+                # Two same-site Agent workspaces W and X with
+                # bounded capabilities issued through human
+                # Control (real HTTP).
+                cookie, csrf = await _session_cookie(adapter, delegator_id)
+                headers = _mutation_headers(cookie, csrf)
+                bounded_scopes = [
+                    "site:read",
+                    "page:read",
+                    "component-content-props:write",
+                ]
+
+                async def human_workspace(
+                    title: str,
+                ) -> tuple[UUID, str, str]:
+                    response = await client.post(
+                        f"/api/control/v1/sites/{site_id}/workspaces/",
+                        headers={**headers, "Idempotency-Key": str(uuid4())},
+                        json={
+                            "title": title,
+                            "delegation_preset": "L2_SITE_EDITOR",
+                            "requested_scopes": bounded_scopes,
+                        },
+                    )
+                    assert response.status_code == 201, response.status_code
+                    body = response.json()
+                    assert body["status"] == "ACTIVE"
+                    workspace_id = UUID(body["workspace_id"])
+                    cap = await client.post(
+                        f"/api/control/v1/sites/{site_id}"
+                        f"/workspaces/{workspace_id}/capabilities/",
+                        headers={**headers, "Idempotency-Key": str(uuid4())},
+                    )
+                    # The body carries the one-time secret: assert on
+                    # the status and a fixed label only, never the
+                    # response text.
+                    assert cap.status_code == 201, "capability issuance"
+                    cap_body = cap.json()
+                    assert cap_body["capability_id"]
+                    assert cap_body["token"].startswith("sas2_")
+                    return (
+                        workspace_id,
+                        str(cap_body["capability_id"]),
+                        str(cap_body["token"]),
+                    )
+
+                w_ws, w_cap_public, w_token = await human_workspace("084/2 W")
+                x_ws, x_cap_public, x_token = await human_workspace("084/2 X")
+                w_cap = await _capability_internal_id(database, w_cap_public)
+                x_cap = await _capability_internal_id(database, x_cap_public)
+
+                # Real Agent PATCH surface: one distinct Heading per
+                # workspace, each through its own bounded capability.
+                async def agent_patch(
+                    component_id: UUID, token: str, text: str, level: int
+                ) -> UUID:
+                    response = await agent_client.patch(
+                        f"/api/agent/v1/components/{component_id}",
+                        headers={
+                            "Authorization": f"Bearer {token}",
+                            "Idempotency-Key": str(uuid4()),
+                        },
+                        json={
+                            "props": {"level": level, "text": text},
+                            "expected_row_version": 1,
+                        },
+                    )
+                    assert response.status_code == 200, response.status_code
+                    return UUID(response.json()["operation_id"])
+
+                w_op = await agent_patch(heading1_id, w_token, W_TEXT, 2)
+                x_op = await agent_patch(heading2_id, x_token, X_TEXT, 1)
+                w_ops = await _public_operations(database, w_ws)
+                x_ops = await _public_operations(database, x_ws)
+                assert w_ops == [w_op]
+                assert x_ops == [x_op]
+
+                # Human Control freezes both at A; the real worker
+                # claim + run materializes each immutable A
+                # snapshot.
+                async def human_freeze(workspace_id: UUID, claimant: str) -> UUID:
+                    response = await client.post(
+                        f"/api/control/v1/sites/{site_id}"
+                        f"/workspaces/{workspace_id}/freeze/",
+                        headers=headers,
+                    )
+                    assert response.status_code == 202, response.text
+                    job_id = UUID(response.json()["job_id"])
+                    claimed = await _worker_call(
+                        database,
+                        "SELECT * FROM control.slaif_review_job_claim($1, $2)",
+                        claimant,
+                        ["FREEZE", "ACCEPT"],
+                    )
+                    assert len(claimed) == 1
+                    assert str(claimed[0]["id"]) == str(job_id)
+                    result = await run_freeze_job(
+                        pool, _worker_settings(database), dict(claimed[0])
+                    )
+                    assert result.status == "SUCCEEDED", result.error
+                    return job_id
+
+                await human_freeze(w_ws, "084-2-freeze-w")
+                await human_freeze(x_ws, "084-2-freeze-x")
+                w_state, w_pointer = await _workspace_state(database, w_ws)
+                x_state, x_pointer = await _workspace_state(database, x_ws)
+                assert w_state == "REVIEW" and x_state == "REVIEW"
+                assert w_pointer is not None and x_pointer is not None
+                snap_w = await _snapshots(database, w_ws)
+                snap_x = await _snapshots(database, x_ws)
+                assert len(snap_w) == 1 and len(snap_x) == 1
+                snap_w_id: UUID = UUID(str(snap_w[0]["id"]))
+                snap_x_id: UUID = UUID(str(snap_x[0]["id"]))
+                assert w_pointer == snap_w_id and x_pointer == snap_x_id
+                w_digest = str(snap_w[0]["digest"])
+                x_digest = str(snap_x[0]["digest"])
+                assert json.loads(snap_w[0]["payload"])["base_site_revision"] == A
+                assert json.loads(snap_x[0]["payload"])["base_site_revision"] == A
+                assert await _digest_is_valid(database, snap_w_id)
+                assert await _digest_is_valid(database, snap_x_id)
+                w_payload_hash_before = await _stored_payload_hash(database, snap_w_id)
+
+                # The A snapshots are distinct and show only their
+                # own proposed edits.
+                w_texts = await _snapshot_heading_texts(database, snap_w_id)
+                x_texts = await _snapshot_heading_texts(database, snap_x_id)
+                assert W_TEXT in w_texts and X_TEXT not in w_texts
+                assert "084/2 Baseline Two" in w_texts
+                assert "Accept" not in w_texts
+                assert X_TEXT in x_texts and W_TEXT not in x_texts
+                assert "Accept" in x_texts
+                assert "084/2 Baseline Two" not in x_texts
+
+                # Each approval is bound to its own immutable
+                # identity and BOTH digests (trusted pointer read).
+                async def review_read(workspace_id: UUID) -> dict[str, Any]:
+                    response = await client.get(
+                        f"/api/control/v1/sites/{site_id}"
+                        f"/workspaces/{workspace_id}/review/",
+                        headers=headers,
+                    )
+                    assert response.status_code == 200, response.text
+                    body: dict[str, Any] = response.json()
+                    return body
+
+                w_review = await review_read(w_ws)
+                x_review = await review_read(x_ws)
+                assert w_review["snapshot"]["id"] == str(snap_w_id)
+                assert w_review["snapshot"]["digest"] == w_digest
+                assert int(w_review["snapshot"]["base_site_revision"]) == A
+                assert w_review["drift"]["equal"] is True
+                assert x_review["snapshot"]["id"] == str(snap_x_id)
+                assert x_review["snapshot"]["digest"] == x_digest
+                assert int(x_review["snapshot"]["base_site_revision"]) == A
+                assert x_review["drift"]["equal"] is True
+                w_manifest = w_review["manifest"]["manifest_digest"]
+                x_manifest = x_review["manifest"]["manifest_digest"]
+
+                # The corresponding retained Heading facts per
+                # snapshot, decoded from the stored JSONB and
+                # compared field by field.
+                w_retention = await _retention_rows(database, snap_w_id)
+                x_retention = await _retention_rows(database, snap_x_id)
+                assert len(w_retention) == 1 and len(x_retention) == 1
+                w_facts = _facts_list(w_retention[0]["facts"])
+                x_facts = _facts_list(x_retention[0]["facts"])
+                assert w_facts == [
+                    {
+                        "operation_id": str(w_op),
+                        "family": "agent",
+                        "component_id": str(heading1_id),
+                        "row_version_before": 1,
+                        "row_version_after": 2,
+                        "props_before": {"level": 1, "text": "Accept"},
+                        "props_after": {"level": 2, "text": W_TEXT},
+                        "principal_type": "capability",
+                        "principal_id": str(w_cap),
+                    }
+                ]
+                assert x_facts == [
+                    {
+                        "operation_id": str(x_op),
+                        "family": "agent",
+                        "component_id": str(heading2_id),
+                        "row_version_before": 1,
+                        "row_version_after": 2,
+                        "props_before": {"level": 1, "text": "084/2 Baseline Two"},
+                        "props_after": {"level": 1, "text": X_TEXT},
+                        "principal_type": "capability",
+                        "principal_id": str(x_cap),
+                    }
+                ]
+                w_facts_digest = str(w_retention[0]["facts_digest"])
+                x_facts_digest = str(x_retention[0]["facts_digest"])
+                w_effects_before = await _heading_row_effects(
+                    database, site_id, w_ws, heading1_id
+                )
+                assert len(w_effects_before) == 1
+
+                # ---------------- criterion 2: approve X;
+                # canonical B reflects ONLY X's edit; W's row and
+                # public output stay at the expected baseline.
+                async def human_accept_enqueue(
+                    workspace_id: UUID, snapshot: dict[str, Any]
+                ) -> tuple[int, UUID | None]:
+                    response = await client.post(
+                        f"/api/control/v1/sites/{site_id}"
+                        f"/workspaces/{workspace_id}/accept/",
+                        headers={**headers, "Idempotency-Key": str(uuid4())},
+                        json={
+                            "snapshot_id": snapshot["id"],
+                            "digest": snapshot["digest"],
+                            "manifest_digest": snapshot["manifest_digest"],
+                            "acknowledge_summary": True,
+                        },
+                    )
+                    if response.status_code != 202:
+                        return response.status_code, None
+                    return 202, UUID(response.json()["job_id"])
+
+                status_x, x_job_id = await human_accept_enqueue(
+                    x_ws,
+                    {
+                        "id": str(snap_x_id),
+                        "digest": x_digest,
+                        "manifest_digest": x_manifest,
+                    },
+                )
+                assert status_x == 202
+                assert x_job_id is not None
+                x_job = await _claim_accept(database, "084-2-accept-x")
+                assert UUID(str(x_job["id"])) == x_job_id
+                x_result = await run_accept_job(
+                    pool, _worker_settings(database), x_job, media=boundary
+                )
+                assert x_result.status == "SUCCEEDED", x_result.error
+                B = await _revision(database, site_id)
+                assert B == A + 1
+                async with owner_connection(
+                    owner_dsn, expected_database=database.name
+                ) as owner:
+                    x_row = await owner.fetchrow(
+                        "SELECT props, row_version FROM"
+                        " content.page_composition_base WHERE id = $1",
+                        heading2_id,
+                    )
+                    w_row = await owner.fetchrow(
+                        "SELECT props, row_version FROM"
+                        " content.page_composition_base WHERE id = $1",
+                        heading1_id,
+                    )
+                assert _props_obj(x_row["props"]) == {
+                    "level": 1,
+                    "text": X_TEXT,
+                }
+                assert int(x_row["row_version"]) == 2
+                assert _props_obj(w_row["props"]) == {
+                    "level": 1,
+                    "text": "Accept",
+                }
+                assert int(w_row["row_version"]) == 1
+                x_state2, _ = await _workspace_state(database, x_ws)
+                assert x_state2 == "ACCEPTED"
+                # Public output: X's edit is published; W's row is
+                # still the A baseline.
+                public_b = sorted(await _canonical_heading_texts(database, site_key))
+                assert public_b == sorted(["Accept", X_TEXT])
+
+                # W's A-snapshot approval: durable
+                # SITE_REVISION_CHANGED with no second publication,
+                # outbox event, or canonical mutation.
+                audit_before, outbox_before = await _publication_counters(database)
+                fingerprint_b = await _composition_fingerprint(database)
+                status_w, w_stale_job_id = await human_accept_enqueue(
+                    w_ws,
+                    {
+                        "id": str(snap_w_id),
+                        "digest": w_digest,
+                        "manifest_digest": w_manifest,
+                    },
+                )
+                assert status_w == 202
+                assert w_stale_job_id is not None
+                w_stale_job = await _claim_accept(database, "084-2-accept-w-stale")
+                assert UUID(str(w_stale_job["id"])) == w_stale_job_id
+                w_stale_result = await run_accept_job(
+                    pool, _worker_settings(database), w_stale_job, media=boundary
+                )
+                assert w_stale_result.status == "FAILED", w_stale_result.error
+                assert w_stale_result.error == "SITE_REVISION_CHANGED"
+                w_state, w_pointer2 = await _workspace_state(database, w_ws)
+                assert w_state == "REVIEW"
+                assert w_pointer2 == snap_w_id
+                assert await _revision(database, site_id) == B
+                assert await _composition_fingerprint(database) == fingerprint_b
+                assert await _publication_counters(database) == (
+                    audit_before,
+                    outbox_before,
+                )
+                assert await _public_operations(database, w_ws) == w_ops
+                assert len(await _snapshots(database, w_ws)) == 1
+                # The original reviewed snapshot survives byte-for-byte.
+                assert (
+                    await _stored_payload_hash(database, snap_w_id)
+                    == w_payload_hash_before
+                )
+                assert await _digest_is_valid(database, snap_w_id)
+                async with owner_connection(
+                    owner_dsn, expected_database=database.name
+                ) as owner:
+                    w_job_row = await owner.fetchrow(
+                        "SELECT status, error FROM control.review_job WHERE id = $1",
+                        w_stale_job_id,
+                    )
+                assert str(w_job_row["status"]) == "FAILED"
+                assert str(w_job_row["error"]) == "SITE_REVISION_CHANGED"
+
+                # ---------------- criterion 3: the authorized
+                # human re-review of W using its current A snapshot.
+                re_review = await client.post(
+                    f"/api/control/v1/sites/{site_id}/workspaces/{w_ws}/re-review/",
+                    headers={**headers, "Idempotency-Key": str(uuid4())},
+                    json={"snapshot_id": str(snap_w_id)},
+                )
+                assert re_review.status_code == 202, re_review.text
+                rr_job_id = UUID(re_review.json()["job_id"])
+                assert re_review.json()["status"] == "FREEZING"
+                rr_claimed = await _worker_call(
+                    database,
+                    "SELECT * FROM control.slaif_review_job_claim($1, $2)",
+                    "084-2-rr-worker",
+                    ["FREEZE", "ACCEPT"],
+                )
+                assert len(rr_claimed) == 1
+                assert str(rr_claimed[0]["id"]) == str(rr_job_id)
+                rr_result = await run_freeze_job(
+                    pool, _worker_settings(database), dict(rr_claimed[0])
+                )
+                assert rr_result.status == "SUCCEEDED", rr_result.error
+
+                # W stays closed to editing and its capability stays
+                # revoked.
+                async with owner_connection(
+                    owner_dsn, expected_database=database.name
+                ) as owner:
+                    live_caps = await owner.fetchval(
+                        "SELECT count(*) FROM control.capability"
+                        " WHERE workspace_id = $1 AND revoked_at IS NULL",
+                        w_ws,
+                    )
+                assert int(live_caps) == 0
+                denied = await agent_client.patch(
+                    f"/api/agent/v1/components/{heading1_id}",
+                    headers={
+                        "Authorization": f"Bearer {w_token}",
+                        "Idempotency-Key": str(uuid4()),
+                    },
+                    json={
+                        "props": {"level": 3, "text": "084/2 late edit"},
+                        "expected_row_version": 1,
+                    },
+                )
+                assert denied.status_code == 401
+
+                # The pending operation identity and first-touch
+                # evidence survive the re-review exactly.
+                assert await _public_operations(database, w_ws) == w_ops
+                assert (
+                    await _heading_row_effects(database, site_id, w_ws, heading1_id)
+                    == w_effects_before
+                )
+
+                # The W snapshot at B, read through the trusted
+                # current pointer: X's already published Heading
+                # and W's pending Heading.
+                w_state, w_pointer3 = await _workspace_state(database, w_ws)
+                assert w_state == "REVIEW"
+                assert w_pointer3 is not None
+                snap_w_rows = await _snapshots(database, w_ws)
+                assert len(snap_w_rows) == 2
+                snap_w2_id: UUID = w_pointer3
+                assert snap_w2_id != snap_w_id
+                snap_w2 = next(s for s in snap_w_rows if s["id"] == snap_w2_id)
+                snap_w0 = next(s for s in snap_w_rows if s["id"] == snap_w_id)
+                assert await _digest_is_valid(database, snap_w2_id)
+                assert json.loads(snap_w2["payload"])["base_site_revision"] == B
+                w2_texts = await _snapshot_heading_texts(database, snap_w2_id)
+                assert W_TEXT in w2_texts
+                assert X_TEXT in w2_texts
+                assert "Accept" not in w2_texts
+                assert "084/2 Baseline Two" not in w2_texts
+                # Retained facts bound to the new snapshot: the same
+                # single W operation, so the identical fact record.
+                w2_retention = await _retention_rows(database, snap_w2_id)
+                assert len(w2_retention) == 1
+                assert _facts_list(w2_retention[0]["facts"]) == w_facts
+                # The prior W snapshot, its immutable data and both
+                # digests, and its retained facts remain unchanged.
+                w0_retention_after = await _retention_rows(database, snap_w_id)
+                assert len(w0_retention_after) == 1
+                assert str(w0_retention_after[0]["facts_digest"]) == w_facts_digest
+                assert await _digest_is_valid(database, snap_w_id)
+                assert (
+                    await _stored_payload_hash(database, snap_w_id)
+                    == w_payload_hash_before
+                )
+                assert str(snap_w0["digest"]) == w_digest
+                w_review2 = await review_read(w_ws)
+                assert w_review2["snapshot"]["id"] == str(snap_w2_id)
+                assert int(w_review2["snapshot"]["base_site_revision"]) == B
+                assert w_review2["drift"]["equal"] is True
+                w2_manifest = w_review2["manifest"]["manifest_digest"]
+                # The regular read follows the pointer; the exact
+                # prior snapshot still renders with its ORIGINAL
+                # evidence.
+                effects_url = (
+                    f"/api/control/v1/sites/{site_id}"
+                    f"/workspaces/{w_ws}/review/heading-effects/"
+                )
+                effects_now = await client.get(effects_url, headers=headers)
+                assert effects_now.status_code == 200
+                effects_now_body = effects_now.json()
+                assert effects_now_body["status"] == "captured"
+                assert effects_now_body["snapshot_id"] == str(snap_w2_id)
+                effects_old = await client.get(
+                    f"{effects_url}?snapshot_id={snap_w_id}", headers=headers
+                )
+                assert effects_old.status_code == 200
+                effects_old_body = effects_old.json()
+                assert effects_old_body["status"] == "captured"
+                assert effects_old_body["snapshot_id"] == str(snap_w_id)
+                assert effects_old_body["facts"] == effects_now_body["facts"]
+
+                # The old approval is refused after the pointer
+                # advances and creates no new approval job.
+                async def accept_job_count() -> int:
+                    async with owner_connection(
+                        owner_dsn, expected_database=database.name
+                    ) as owner:
+                        return int(
+                            await owner.fetchval(
+                                "SELECT count(*) FROM control.review_job"
+                                " WHERE workspace_id = $1"
+                                " AND job_kind = 'ACCEPT'",
+                                w_ws,
+                            )
+                        )
+
+                jobs_before_old = await accept_job_count()
+                status_old, _ = await human_accept_enqueue(
+                    w_ws,
+                    {
+                        "id": str(snap_w_id),
+                        "digest": w_digest,
+                        "manifest_digest": w_manifest,
+                    },
+                )
+                assert status_old == 404
+                assert await accept_job_count() == jobs_before_old
+
+                # ---------------- criterion 4: approve W's B
+                # snapshot with its exact current identity and both
+                # digests; the real worker's successful terminal
+                # result under the existing whole-session conflict
+                # policy.
+                audit_before_c, outbox_before_c = await _publication_counters(database)
+                status_w2, w2_job_id = await human_accept_enqueue(
+                    w_ws,
+                    {
+                        "id": str(snap_w2_id),
+                        "digest": str(snap_w2["digest"]),
+                        "manifest_digest": w2_manifest,
+                    },
+                )
+                assert status_w2 == 202
+                assert w2_job_id is not None
+                w2_job = await _claim_accept(database, "084-2-accept-w-b")
+                assert UUID(str(w2_job["id"])) == w2_job_id
+                w2_result = await run_accept_job(
+                    pool, _worker_settings(database), w2_job, media=boundary
+                )
+                assert w2_result.status == "SUCCEEDED", w2_result.error
+
+                # The site revision advances once from B to C; the
+                # real public render shows both approved values.
+                C = await _revision(database, site_id)
+                assert C == B + 1
+                public_c = sorted(await _canonical_heading_texts(database, site_key))
+                assert public_c == sorted([W_TEXT, X_TEXT])
+                async with owner_connection(
+                    owner_dsn, expected_database=database.name
+                ) as owner:
+                    w_row_c = await owner.fetchrow(
+                        "SELECT props, row_version FROM"
+                        " content.page_composition_base WHERE id = $1",
+                        heading1_id,
+                    )
+                    x_row_c = await owner.fetchrow(
+                        "SELECT props, row_version FROM"
+                        " content.page_composition_base WHERE id = $1",
+                        heading2_id,
+                    )
+                # W's row version changes once (1 -> 2); X's
+                # canonical row and version remain exactly as at B.
+                assert _props_obj(w_row_c["props"]) == {
+                    "level": 2,
+                    "text": W_TEXT,
+                }
+                assert int(w_row_c["row_version"]) == 2
+                assert _props_obj(x_row_c["props"]) == {
+                    "level": 1,
+                    "text": X_TEXT,
+                }
+                assert int(x_row_c["row_version"]) == 2
+
+                # W's pending operation was consumed; terminal
+                # workspace and job state are correct.
+                assert await _public_operations(database, w_ws) == []
+                w_state, _ = await _workspace_state(database, w_ws)
+                assert w_state == "ACCEPTED"
+                async with owner_connection(
+                    owner_dsn, expected_database=database.name
+                ) as owner:
+                    w2_job_row = await owner.fetchrow(
+                        "SELECT status, error FROM control.review_job WHERE id = $1",
+                        w2_job_id,
+                    )
+                assert str(w2_job_row["status"]) == "SUCCEEDED"
+                assert w2_job_row["error"] is None
+
+                # One W publication audit and its cache event
+                # correspond to the approved operation and the
+                # B-to-C transition.
+                async with owner_connection(
+                    owner_dsn, expected_database=database.name
+                ) as owner:
+                    w_audit = await owner.fetch(
+                        "SELECT * FROM audit.promotion"
+                        " WHERE workspace_id = $1 ORDER BY created_at, id",
+                        w_ws,
+                    )
+                    x_audit = await owner.fetch(
+                        "SELECT * FROM audit.promotion WHERE workspace_id = $1",
+                        x_ws,
+                    )
+                    w_outbox = await owner.fetch(
+                        "SELECT * FROM control.cache_outbox"
+                        " WHERE workspace_id = $1 ORDER BY id",
+                        w_ws,
+                    )
+                    x_outbox = await owner.fetch(
+                        "SELECT * FROM control.cache_outbox WHERE workspace_id = $1",
+                        x_ws,
+                    )
+                assert len(w_audit) == 1
+                w_pub = w_audit[0]
+                assert UUID(str(w_pub["snapshot_id"])) == snap_w2_id
+                assert UUID(str(w_pub["job_id"])) == w2_job_id
+                assert int(w_pub["base_site_revision"]) == B
+                assert int(w_pub["new_canonical_revision"]) == C
+                assert int(w_pub["committed_operations"]) == 1
+                applied = w_pub["applied_operation_ids"]
+                if isinstance(applied, str):
+                    applied = json.loads(applied)
+                assert [str(value) for value in applied] == [str(w_op)]
+                assert len(x_audit) == 1
+                x_pub = x_audit[0]
+                assert UUID(str(x_pub["snapshot_id"])) == snap_x_id
+                assert int(x_pub["base_site_revision"]) == A
+                assert int(x_pub["new_canonical_revision"]) == B
+                assert len(w_outbox) == 1
+                w_event = w_outbox[0]
+                assert str(w_event["event_kind"]) == "WORKSPACE_ACCEPTED"
+                w_event_payload = (
+                    w_event["payload"]
+                    if isinstance(w_event["payload"], dict)
+                    else json.loads(w_event["payload"])
+                )
+                assert w_event_payload["snapshot_id"] == str(snap_w2_id)
+                assert w_event_payload["digest"] == str(snap_w2["digest"])
+                assert int(w_event_payload["base_site_revision"]) == B
+                assert int(w_event_payload["new_canonical_revision"]) == C
+                assert len(x_outbox) == 1
+                # The counters advanced by exactly W's one
+                # publication.
+                audit_after_c, outbox_after_c = await _publication_counters(database)
+                assert audit_after_c - audit_before_c == 1
+                assert outbox_after_c - outbox_before_c == 1
+
+                # Both immutable W snapshots and their facts remain
+                # unchanged after acceptance.
+                snap_w_rows_end = await _snapshots(database, w_ws)
+                assert len(snap_w_rows_end) == 2
+                for row in snap_w_rows_end:
+                    if row["id"] == snap_w_id:
+                        assert str(row["digest"]) == w_digest
+                    else:
+                        assert str(row["digest"]) == str(snap_w2["digest"])
+                assert await _digest_is_valid(database, snap_w_id)
+                assert await _digest_is_valid(database, snap_w2_id)
+                w0_retention_end = await _retention_rows(database, snap_w_id)
+                w2_retention_end = await _retention_rows(database, snap_w2_id)
+                assert len(w0_retention_end) == 1
+                assert len(w2_retention_end) == 1
+                assert str(w0_retention_end[0]["facts_digest"]) == w_facts_digest
+                assert str(w2_retention_end[0]["facts_digest"]) == str(
+                    w2_retention[0]["facts_digest"]
+                )
+                assert w_facts_digest
+                assert x_facts_digest
+            finally:
+                await agent_client.aclose()
+    finally:
+        await client.aclose()
+        await adapter.stop()
+        await boundary.stop()
         await pool.close()
