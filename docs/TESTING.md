@@ -1230,15 +1230,17 @@ native tests on the disposable cluster:
   stranger human session, wrong-site binding, fresh workspace without
   a review, crafted `?snapshot_id=not-a-uuid` as the framework `422`),
   the exact review-fingerprint invariance across repeated reads, and
-  the `405` for every non-GET method on the new path.
+  the `405` for the non-GET methods exercised — POST, PATCH and
+  DELETE — on the new path.
 - Pre-feature, captured empty, explicit empty: a real freeze of a
   workspace with no covered collection-view operations captures the
   explicitly empty set (`captured`, `fact_count 0`, the exact
   canonical bytes of `[]`); the same review with no retention row —
-  the shape of a pre-feature snapshot — answers `unavailable` with
-  `pre_feature_snapshot` while the old review document stays
-  readable; and a real Agent HTTP view create whose explicit
-  projection is the exact empty array stores the fact row with
+  the shape of a pre-feature snapshot — answers HTTP `200` with
+  `status: unavailable` and `reason: pre_feature_snapshot` while
+  the old review document stays readable; and a real Agent HTTP
+  view create whose explicit projection is the exact empty array
+  stores the fact row with
   `projection_fields == []`, so its freeze retains a served record
   whose `projection_fields` is the exact empty array (distinct from
   both of the other two states, and from an uncovered operation,
@@ -1276,10 +1278,13 @@ native tests on the disposable cluster:
   workspace FREEZING and the 083/16 fact row byte-identical — and
   the supported retry path completes with exactly one correctly
   bound retained record.
-- Authority and conditional downgrade: the retention table is
-  owner-only across every runtime role at real logins, the capture
-  definer is worker-only, the read definer is control-only, and the
-  cross-denials hold at the real provisioned logins. The operator
+- Authority and conditional downgrade: privilege introspection
+  establishes the retention table is owner-only (no runtime role
+  holds any table privilege), the capture definer is worker-only
+  and the read definer is control-only; the two cross-denials hold
+  at the real provisioned logins (the `slaif_control` login refused
+  the capture definer, the `slaif_review_worker` login refused the
+  read definer). The operator
   downgrade refuses first at the existing 081 ratchet (the retained
   heading facts stay the earliest guard, head unchanged); the direct
   one-step downgrade to 083_001 with retention rows present raises
@@ -1304,7 +1309,7 @@ frozen without a covered create serving the captured empty array,
 the cross-workspace and unknown named refusals, the uniform denial
 matrix (unknown workspace, nonmember, parity site, fresh workspace)
 and the `422` crafted id, plus the side-effect fingerprint and the
-non-GET `405` loop.
+`405` loop over POST, PATCH and DELETE.
 
 The module runs unfiltered as the eleventh exact module path of the
 trusted mutation-completion (TC) command in the existing PostgreSQL
