@@ -1314,3 +1314,69 @@ and the `422` crafted id, plus the side-effect fingerprint and the
 The module runs unfiltered as the eleventh exact module path of the
 trusted mutation-completion (TC) command in the existing PostgreSQL
 14..18 Group B children, with no `-k` selection.
+
+## Agent field-definition patch row effects (083/18)
+
+The recorded field-definition patch row effects increment (083/18,
+revision `085_001`) captures the decisive Agent field write's
+effective row transition inside the statement. The focused
+`test_field_definition_patch_row_effects.py` module adds five real
+native tests on the disposable cluster:
+
+- The exact same-statement pair: two authorized workspaces patch the
+  same field from a shared starting definition counter to equal
+  resulting counters with opposite actual `localized` values through
+  real Agent HTTP. Each decisive PATCH records exactly one
+  `field-definition-patch-row-effect/v1` fact, bound field-for-field
+  to the exact server operation, capability, site, workspace, type
+  and field, with the expected pair derived only from the fixture
+  history (the canonical base row owner-read before any mutation
+  plus each workspace's declared localized input and the decisive
+  write's exact +1 counter). A label-only update in workspace A
+  records exactly one further fact with the pair preserved
+  (`localized` unchanged, counter +1). The exact idempotent replay of
+  A's first PATCH returns the stored body and original operation id,
+  recording no duplicate fact and no version bump. A stale
+  `expected_definition_version` write is the prior 047 refusal (422
+  validation) and leaves no fact and no counter movement. The
+  canonical base rows are asserted unchanged through owner-side
+  fixture queries, the sibling workspace overlay through the real
+  Agent HTTP public reads, and no open reservation remains.
+- The late fault: a fixture-owned AFTER INSERT trigger on
+  `audit.mutation_completion` (workspace A scoped, dropped in
+  finally) faults the real mutation path after both row writes and
+  the staged fact. The HTTP 503 rolls back the whole semantic
+  transaction - no durable field or parent write, no fact, no 078
+  completion, no retained reservation - and the retry with the same
+  original idempotency key and payload succeeds on a fresh
+  reservation, recording exactly one new fact and one genuine
+  completed 078 journal row (each field asserted) and exactly one
+  idempotency row for the key, distinguishing a retained-reservation
+  replay from a clean restart.
+- Direct entry and binding refusal: the ten non-owner roles each
+  take 42501 on SELECT, INSERT, UPDATE, DELETE and TRUNCATE of the
+  facts table and on EXECUTE of the completion check function, on
+  the real provisioned logins. An owner-inserted fact without a
+  completed 078 operation for its id refuses the whole commit at the
+  deferred check (P0001, rolled back). The definer's live-reservation
+  gate refuses a server operation with no live Agent reservation
+  (P0001) and rolls the field write and parent bump back; the
+  overlay is asserted unchanged.
+- The safe conditional downgrade: with an EMPTY facts table the
+  direct one-step downgrade to 084_001 restores the exact prior (047)
+  writer (the byte-identical decisive statement, the legacy
+  re-read/return, no capture marker) with the exact grant surface
+  (EXECUTE for `slaif_agent_runtime` only, plus the implicit owner),
+  and the restored writer performs a real field write through a
+  direct definer call with the trusted GUC context - the returned
+  record, the effective overlay image and the unchanged canonical
+  base are all asserted with no facts table present. The re-upgrade
+  restores the capture writer and grants. With recorded facts the
+  downgrade is refused before any effect at both the operator
+  preflight (behind the existing 081 guard, ordering preserved) and
+  the direct Alembic ratchet (P0001), with the head and every fact
+  row asserted exactly as found.
+
+The module runs unfiltered as the twelfth exact module path of the
+trusted mutation-completion (TC) command in the existing PostgreSQL
+14..18 Group B children, with no `-k` selection.

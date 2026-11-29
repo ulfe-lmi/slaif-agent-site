@@ -1761,12 +1761,14 @@ async def test_retention_authority_boundaries_and_downgrade_ratchet(
     #    for this snapshot with no covered collection projection
     #    operation, so the helper asserts its exact captured-empty
     #    shape and removes only that provably-empty companion row.
-    #    The real review snapshot and operation manifest are
-    #    preserved untouched, and the production retention guard is
-    #    unchanged.
+    #    The fixture performs no field-definition write, so the 085
+    #    facts table is empty and its downgrade step passes through
+    #    the chain.  The real review snapshot and operation manifest
+    #    are preserved untouched, and the production retention guard
+    #    is unchanged.
     async with _owner(database) as owner:
         before = await owner.fetchrow("SELECT version_num FROM control.alembic_version")
-        assert before["version_num"] == "084_001"
+        assert before["version_num"] == "085_001"
         retention_rows = await owner.fetchval(
             "SELECT count(*) FROM control.heading_review_retention"
         )
@@ -1794,7 +1796,7 @@ async def test_retention_authority_boundaries_and_downgrade_ratchet(
     assert getattr(underlying, "sqlstate", None) == "P0001"
     async with _owner(database) as owner:
         after = await owner.fetchrow("SELECT version_num FROM control.alembic_version")
-        assert after["version_num"] == "084_001"
+        assert after["version_num"] == "085_001"
         assert (
             await owner.fetchval(
                 "SELECT count(*) FROM control.heading_review_retention"

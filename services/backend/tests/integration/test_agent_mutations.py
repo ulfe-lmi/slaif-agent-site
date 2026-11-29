@@ -16056,6 +16056,7 @@ async def test_field_update_delete_resources_are_db_enforced_and_concurrency_saf
             },
         )
         race_operations = await operation_count(race_workspace_id)
+        race_capability_id = _TEST_CAPABILITY_BY_WORKSPACE[race_workspace_id]
         ready = asyncio.Event()
         arrival_lock = asyncio.Lock()
         arrivals = 0
@@ -16063,9 +16064,34 @@ async def test_field_update_delete_resources_are_db_enforced_and_concurrency_saf
         async def racing_update(pool: asyncpg.Pool[Any], label: str) -> tuple[str, str]:
             nonlocal arrivals
             try:
+                operation_id = uuid4()
+                key = f"field-race-{label.replace(' ', '-')}"
+                digest = hashlib.sha256(f"field-race-{label}".encode()).hexdigest()
                 async with asyncpg_cow_session(
-                    pool, session_id=race_workspace_id, operation_id=uuid4()
+                    pool, session_id=race_workspace_id, operation_id=operation_id
                 ) as cow:
+                    # 083-18-a: the 085 staging gate requires the
+                    # current operation's live Agent reservation
+                    # (not yet completed) inside this same
+                    # transaction, and the deferred completion
+                    # binding requires the trusted 078 completion
+                    # before commit.  Both racers therefore reserve
+                    # through the real trusted begin function and
+                    # the winner completes through the real
+                    # semantic completion; the loser's whole
+                    # semantic transaction (reservation included)
+                    # rolls back with its stale refusal.
+                    reservation = await cow.native.fetchrow(
+                        "SELECT * FROM control.slaif_agent_idempotency_begin("
+                        "$1,$2,$3,$4,$5)",
+                        race_capability_id,
+                        race_workspace_id,
+                        key,
+                        digest,
+                        operation_id,
+                    )
+                    assert reservation is not None
+                    assert reservation["state"] == "STARTED", reservation
                     async with arrival_lock:
                         arrivals += 1
                         if arrivals == 2:
@@ -16085,6 +16111,30 @@ async def test_field_update_delete_resources_are_db_enforced_and_concurrency_saf
                         None,
                         None,
                         1,
+                    )
+                    await cow.native.execute(
+                        "SELECT control.slaif_agent_idempotency_complete("
+                        "$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+                        race_capability_id,
+                        race_workspace_id,
+                        key,
+                        digest,
+                        operation_id,
+                        200,
+                        json.dumps(
+                            {
+                                "action": "FIELD_DEFINITION_UPDATED",
+                                "operation_id": str(operation_id),
+                                "record": {"id": str(race_field_id)},
+                            },
+                            sort_keys=True,
+                        ),
+                        "field_definition",
+                        race_field_id,
+                        seeded["site_id"],
+                        "FIELD_DEFINITION_UPDATED",
+                        "PATCH",
+                        "mutation",
                     )
                     return "updated", str(row[4])
             except asyncpg.PostgresError as error:
