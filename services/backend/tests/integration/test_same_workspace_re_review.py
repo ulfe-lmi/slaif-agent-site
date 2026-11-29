@@ -1294,7 +1294,7 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
             before = await owner.fetchrow(
                 "SELECT version_num FROM control.alembic_version"
             )
-            assert str(before["version_num"]) == "084_001"
+            assert str(before["version_num"]) == "085_001"
             snapshot_bytes = await owner.fetch(
                 "SELECT id, digest, payload FROM control.review_snapshot"
                 " WHERE workspace_id = $1 ORDER BY id",
@@ -1311,7 +1311,9 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
         # their exact captured-empty shape and removes only those
         # provably-empty companion rows.  The real review snapshots
         # and operation manifests are preserved untouched, and the
-        # production retention guard is unchanged.
+        # production retention guard is unchanged.  The fixture
+        # performs no field-definition write, so the 085 facts table
+        # is empty and its downgrade step passes through the chain.
         await arrange_pre084_companion_shape(
             owner_dsn,
             expected_database=database.name,
@@ -1380,7 +1382,7 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
             after = await owner.fetchrow(
                 "SELECT version_num FROM control.alembic_version"
             )
-            assert str(after["version_num"]) == "084_001"
+            assert str(after["version_num"]) == "085_001"
             snapshot_bytes_after = await owner.fetch(
                 "SELECT id, digest, payload FROM control.review_snapshot"
                 " WHERE workspace_id = $1 ORDER BY id",
@@ -1415,7 +1417,7 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
             after_op = await owner.fetchrow(
                 "SELECT version_num FROM control.alembic_version"
             )
-            assert str(after_op["version_num"]) == "084_001"
+            assert str(after_op["version_num"]) == "085_001"
     finally:
         await boundary.stop()
         await pool.close()
@@ -1476,7 +1478,9 @@ async def test_re_review_downgrade_safe_rollback_single_snapshot(
         # captured-empty shape and removes only that provably-empty
         # companion row.  The real review snapshot and operation
         # manifest are preserved untouched, and the production
-        # retention guard is unchanged.
+        # retention guard is unchanged.  The fixture performs no
+        # field-definition write, so the 085 facts table is empty
+        # and its downgrade step passes through the chain.
         await arrange_pre084_companion_shape(
             owner_dsn,
             expected_database=database.name,

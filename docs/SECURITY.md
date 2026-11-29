@@ -867,3 +867,69 @@ re-review semantics are touched. This increment performs no field
 producer origin attribution, captures no other query inputs and no
 other Agent or Editor producers, changes no acceptance, and exposes
 no new HTTP surface beyond the one authorized read.
+
+The recorded Agent field-definition patch row effects (revision
+`085_001`, increment 083/18) capture the effective row transition of
+each completed Agent HTTP field-definition update inside the decisive
+write itself. The existing
+`content.slaif_agent_field_definition_update` definer (the 047 body
+reinstalled by 048) is reinstalled in a capture mode that is otherwise
+byte-identical: the decisive statement first reads the preceding
+effective field row - its `localized` boolean and definition counter -
+by exact row identity within the same statement, then performs the
+original guarded update (the `definition_version = expected`
+precondition) and `RETURNING` the actual resulting `localized` and
+counter values, and the fact INSERT runs only after the existing
+parent-type bump. Nothing is derived from the request input, an
+earlier validation read, later state, an existing 083/16
+projection-input fact, or a canonical lookup; a legitimate label-only
+update still records exactly one fact with the pair preserved (the
+counter advanced by one, `localized` unchanged). The fact row is
+bounded and typed: schema version
+`field-definition-patch-row-effect/v1`, the exact site, workspace,
+capability, type and field identity, the two booleans, the two integer
+counters with the checked invariant that the after counter is exactly
+one greater than the before counter, and a timestamp. One fact per
+server operation (the operation id is the primary key); no caller
+supplies the fact, workspace or operation identity.
+
+Commit requires the genuine trusted completion: a deferred
+constraint trigger on the facts table refuses the whole transaction
+(`FIELD_DEFINITION_PATCH_ROW_EFFECT_COMPLETION_UNBOUND`, P0001)
+unless the same semantic mutation transaction carries the actual 078
+completed journal row of that operation (family `agent`, the bound
+site, workspace and capability, `resource_type field_definition`,
+resource the updated field, disposition `completed`), the matching
+`audit.agent_mutation` row, and the completed reservation.
+Independently, the definer itself refuses to stage a fact when the
+current server operation has no live matching Agent reservation
+(same capability, workspace and operation, status NULL) -
+`FIELD_DEFINITION_PATCH_ROW_EFFECT_RESERVATION_UNBOUND`, P0001 -
+rolling the field write and the parent bump back together.
+
+The facts table `audit.field_definition_patch_row_effect` is
+owner-only: no PUBLIC grant and no table privilege of any kind for
+any runtime role. The ten non-owner roles (control, editor, agent,
+reviewer, review worker, public and preview readers, scheduler, media
+and GC) hold no access, proven as server refusals (42501) on the real
+provisioned logins for SELECT, INSERT, UPDATE, DELETE and TRUNCATE,
+and for EXECUTE of the completion check function. The reinstalled
+writer definer keeps exactly the existing grant surface: EXECUTE for
+`slaif_agent_runtime` only, plus the owner's implicit privilege;
+every other role and PUBLIC is denied. The completion check function
+and its trigger are owner-only with no role EXECUTE. This increment
+changes no HTTP surface, no authorization, no quota, no lock and no
+version precondition; the writer's return signature, allowed writes,
+completion, idempotency and error codes are preserved.
+
+Downgrade is a safe conditional rollback in the same form as 083/16:
+with any fact row present it refuses before any effect
+(`FIELD_DEFINITION_PATCH_ROW_EFFECT_DOWNGRADE_UNSUPPORTED`, P0001),
+holding an ACCESS EXCLUSIVE lock on the facts table across the
+emptiness test and the drop so a concurrent insertion cannot land
+between them; with an EMPTY table it restores the exact prior (047)
+writer byte-identical with its exact grant surface, then drops the
+trigger, the check function and the table, and the re-upgrade
+restores the capture surface. The bootstrap operator path carries the
+matching conditional preflight immediately after the existing 084
+retention guard, so the established refusal ordering is unchanged.

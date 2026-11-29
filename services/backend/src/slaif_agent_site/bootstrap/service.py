@@ -102,6 +102,14 @@ _DOWNGRADE_RETAINED_COLLECTION_PROJECTION_INPUTS = (
     "evidence unbound from its snapshot and manifest identity"
 )
 
+_DOWNGRADE_FIELD_DEFINITION_PATCH_ROW_EFFECTS = (
+    "bootstrap downgrade refused: recorded field-definition patch row "
+    "effect facts (migration 085_001) must be preserved; removing the "
+    "capture surface while fact rows exist would leave the recorded "
+    "row transitions unbound from their operations and trusted "
+    "completions"
+)
+
 _DOWNGRADE_COLLECTION_VIEW_FIELD_INPUT = (
     "bootstrap downgrade refused: recorded collection-view field input "
     "facts (migration 083_001) must be preserved; removing the capture "
@@ -682,6 +690,39 @@ async def _assert_collection_projection_retention_downgrade(
         raise BootstrapStateError(_DOWNGRADE_RETAINED_COLLECTION_PROJECTION_INPUTS)
 
 
+async def _assert_field_definition_patch_row_effects_downgrade(
+    connection: Any,
+) -> None:
+    """Operator-path preflight for the field-definition patch row
+    effect facts.
+
+    The operator always downgrades to base, so ANY head retaining the
+    085_001 field-definition patch row effect facts - the current head
+    or a later one - is checked before effects: recorded fact rows
+    bind the decisive Agent field write's effective row transition to
+    the exact server operation and its trusted completion, and
+    removing the capture surface while rows exist would leave that
+    evidence uninterpretable.  The check is CONDITIONAL on live state
+    (the safe rollback contract of this revision): an empty facts
+    table refuses nothing at the operator preflight, and the 085_001
+    Alembic downgrade body is the conditional line of defense for
+    direct migration invocations.  The check reads product catalog
+    metadata only (table presence and row count, like the 083_001
+    preflight); the refusal happens before the readiness PENDING
+    marker is committed, before the content COW disable, and before
+    any migration step, so readiness, COW state, grants, canonical
+    and pending rows and the fact history are left exactly as found.
+    """
+    if await connection.fetchval(
+        "SELECT to_regclass('audit.field_definition_patch_row_effect') IS NULL"
+    ):
+        return
+    if await connection.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM audit.field_definition_patch_row_effect)"
+    ):
+        raise BootstrapStateError(_DOWNGRADE_FIELD_DEFINITION_PATCH_ROW_EFFECTS)
+
+
 async def _assert_collection_view_field_input_downgrade(
     connection: Any,
 ) -> None:
@@ -781,6 +822,7 @@ async def downgrade(settings: BootstrapSettings) -> None:
         )
         await _assert_no_retained_heading_review_facts_downgrade(connection)
         await _assert_collection_projection_retention_downgrade(connection)
+        await _assert_field_definition_patch_row_effects_downgrade(connection)
         await _assert_collection_view_field_input_downgrade(connection)
         await _assert_no_heading_row_effect_downgrade(connection)
         await _assert_no_reviewed_operation_binding_downgrade(connection)

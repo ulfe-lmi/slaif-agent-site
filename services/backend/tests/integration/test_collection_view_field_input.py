@@ -16,6 +16,7 @@ Native PostgreSQL integration coverage for the 083_001 capture:
 
 from __future__ import annotations
 
+import importlib
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -33,6 +34,10 @@ from cv_field_input_fixture import (
     PROJECTION_FIELDS,
     STABLE_FIELD_KEY,
     seed_field_input_pair,
+)
+from pre085_field_effect_arrangement import (
+    FieldEffectExpectation,
+    arrange_pre085_field_effect_shape,
 )
 from slaif_agent_site.agent_api.app import create_app as create_agent_app
 from slaif_agent_site.bootstrap.service import (
@@ -56,6 +61,13 @@ from test_freeze_review_snapshot import (
 from test_real_human_accept import _enqueue_bound_accept, _media_settings
 
 _FACTS_TABLE = "audit.collection_view_field_input"
+
+# Bound to the real 085_001 migration source: the row-effect
+# surface names are the single source of truth for the
+# restore proof (the test never re-types them).
+_M085 = importlib.import_module(
+    "slaif_agent_site.db.alembic.versions.085_001_field_definition_patch_row_effect"
+)
 _SCHEMA_VERSION = "collection-view-field-input/v1"
 _CREATE_SIGNATURE = (
     "content.slaif_agent_collection_view_create(uuid,uuid,text,jsonb,jsonb,jsonb,"
@@ -616,27 +628,36 @@ async def test_083_16a_terminal_cleanup_preserves_facts(
 
 
 @pytest.mark.asyncio
-async def test_083_16a_downgrade_safe_conditional_and_ratchet(
+async def test_083_16a_downgrade_safe_conditional_and_restore(
     agent_site_database: AgentSiteDatabase,
 ) -> None:
-    """Empty table rolls back the exact legacy body; recorded facts ratchet."""
+    """Empty tables roll back the exact legacy bodies step by step.
+
+    From the current head the empty 085_001 and 084_001 steps
+    drop only their own artifacts, the 083_001 step restores the
+    exact legacy body, which still serves a real create, and the
+    re-upgrade restores every surface to the current head.  The
+    recorded-facts ratchet is proven in its own fresh-head test
+    so this fixture's real legacy pending view work never meets
+    the operator upgrade gate.
+    """
 
     database = agent_site_database
-    # Real migrations to the 084_001 head (fresh fixture is unmigrated).
+    # Real migrations to the 085_001 head (fresh fixture is unmigrated).
     await upgrade(database.settings)
     await reconcile(database.settings)
 
-    # 083-17-a: the new head sits one revision above the targeted
-    # 083_001 contract.  With an EMPTY retention table the 084_001
-    # downgrade step is safe: it drops only its own artifacts and leaves
-    # the 083_001 field-input surface exactly in place for the targeted
-    # step below.
+    # The current head sits two revisions above the targeted 083_001
+    # contract.  With an EMPTY retention table and an EMPTY field-
+    # definition facts table the 085_001 and 084_001 downgrade steps
+    # are safe: each drops only its own artifacts and leaves the 083_001
+    # field-input surface exactly in place for the targeted step below.
     async with _owner(database) as owner:
         head = await owner.fetchval(
             "SELECT version_num::text FROM control.alembic_version"
         )
         empty = await owner.fetchval(f"SELECT count(*) FROM {_FACTS_TABLE}")
-    assert head == "084_001"
+    assert head == "085_001"
     assert int(empty) == 0
 
     await run_migration(
@@ -660,8 +681,8 @@ async def test_083_16a_downgrade_safe_conditional_and_ratchet(
     assert retention_gone is True
     assert facts_intact is True
 
-    # --- (b) Safe conditional: the database is now at the 083_001 head with
-    #     an EMPTY facts table, so the direct one-step downgrade runs.
+    # Safe conditional: the database is now at the 083_001 head with
+    # an EMPTY facts table, so the direct one-step downgrade runs.
     async with _owner(database) as owner:
         head = await owner.fetchval(
             "SELECT version_num::text FROM control.alembic_version"
@@ -708,8 +729,8 @@ async def test_083_16a_downgrade_safe_conditional_and_ratchet(
     assert legacy_view_id is not None
     assert table_still_gone is True
 
-    # Re-upgrade to the current head restores the capture surface and
-    # the 084 retention surface.
+    # Re-upgrade one step to 084_001 restores the 084 capture
+    # surface on top of the untouched 082 world.
     await run_migration(
         database.settings.resolved_owner_dsn(),
         expected_database=database.name,
@@ -731,11 +752,56 @@ async def test_083_16a_downgrade_safe_conditional_and_ratchet(
     assert validator_back is True
     assert retention_back is True
 
-    # --- (a) Recorded facts: the operator path refuses first (081 guard),
-    #     and the direct downgrade to 082_001 - passing the empty 084_001
-    #     step and stopping at the 083_001 ratchet - leaves the head and
-    #     every fact exactly as found.
-    await seed_field_input_pair(database)
+    # Re-upgrade the final step to the current head (085_001) and
+    # restore the row-effect capture surface.  The direct step
+    # migrations do not consult the operator pending-work gate, so
+    # the legacy pending view work above does not affect this proof.
+    await run_migration(
+        database.settings.resolved_owner_dsn(),
+        expected_database=database.name,
+        operation="upgrade",
+        revision="085_001",
+    )
+    async with _owner(database) as owner:
+        head = await owner.fetchval(
+            "SELECT version_num::text FROM control.alembic_version"
+        )
+        effects_back = await owner.fetchval(
+            "SELECT to_regclass($1) IS NOT NULL"
+            " AND to_regprocedure($2) IS NOT NULL"
+            " AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger"
+            " WHERE tgname = $3 AND NOT tgisinternal)",
+            _M085._FACTS_TABLE,
+            f"{_M085._CHECK}()",
+            _M085._TRIGGER,
+        )
+        definer = await owner.fetchval(
+            "SELECT pg_get_functiondef($1::regprocedure)",
+            _M085._UPDATE_QUALIFIED,
+        )
+    assert head == "085_001"
+    assert effects_back is True
+    assert "WITH prior AS" in str(definer)
+
+
+@pytest.mark.asyncio
+async def test_083_16a_downgrade_recorded_facts_ratchet(
+    agent_site_database: AgentSiteDatabase,
+) -> None:
+    """Recorded 083_001 facts ratchet the direct downgrade chain.
+
+    The fresh fixture starts at the current head: the real seed's
+    field PATCHes record exactly the two decisive 085 facts and the
+    real collection-view writes record the two 083_001 facts.  The
+    operator path refuses first (081 guard); the direct downgrade to
+    082_001 then passes the arranged-empty 085_001 and the empty
+    084_001 steps and stops at the 083_001 ratchet, leaving the head,
+    the arranged 085 shape and every 083_001 fact exactly as found."""
+
+    database = agent_site_database
+    # Real migrations to the 085_001 head (fresh fixture is
+    # unmigrated; the seed's operator upgrade is a no-op at head).
+    facts = await seed_field_input_pair(database)
     async with _owner(database) as owner:
         before_head = await owner.fetchval(
             "SELECT version_num::text FROM control.alembic_version"
@@ -743,11 +809,46 @@ async def test_083_16a_downgrade_safe_conditional_and_ratchet(
         before_rows = await owner.fetch(
             f"SELECT * FROM {_FACTS_TABLE} ORDER BY operation_id"
         )
-    assert before_head == "084_001"
+    assert before_head == "085_001"
     assert len(before_rows) == 2
 
     with pytest.raises(BootstrapStateError, match="retained heading review facts"):
         await downgrade(database.settings)
+
+    # Test-only arrangement of the historical fixture shape: the
+    # 083_001 ratchet under test predates 085_001's capture, and that
+    # downgrade guard refuses on ANY recorded fact.  The real field
+    # PATCHes above recorded exactly the two decisive facts, so the
+    # helper asserts their exact recorded shape and removes only those
+    # provably-recorded rows; the 085 step then passes through the
+    # chain.  The 083_001 facts are preserved untouched.
+    await arrange_pre085_field_effect_shape(
+        database.settings.resolved_owner_dsn(),
+        expected_database=database.name,
+        site_id=facts.site_id,
+        type_id=facts.type_id,
+        field_id=facts.counter_field_id,
+        expected=[
+            FieldEffectExpectation(
+                operation_id=facts.patch_a_operation_id,
+                workspace_id=facts.workspace_a_id,
+                capability_id=facts.capability_a_id,
+                localized_before=facts.counter_base_localized,
+                definition_version_before=facts.counter_base_definition_version,
+                localized_after=facts.patch_a_localized_observed,
+                definition_version_after=facts.patch_a_definition_version_observed,
+            ),
+            FieldEffectExpectation(
+                operation_id=facts.patch_b_operation_id,
+                workspace_id=facts.workspace_b_id,
+                capability_id=facts.capability_b_id,
+                localized_before=facts.counter_base_localized,
+                definition_version_before=facts.counter_base_definition_version,
+                localized_after=facts.patch_b_localized_observed,
+                definition_version_after=facts.patch_b_definition_version_observed,
+            ),
+        ],
+    )
 
     with pytest.raises(DBAPIError) as exc_info:
         await run_migration(
@@ -767,8 +868,12 @@ async def test_083_16a_downgrade_safe_conditional_and_ratchet(
         after_rows = await owner.fetch(
             f"SELECT * FROM {_FACTS_TABLE} ORDER BY operation_id"
         )
-    assert after_head == "084_001"
+        effects_left = await owner.fetchval(
+            f"SELECT count(*) FROM {_M085._FACTS_TABLE}"
+        )
+    assert after_head == "085_001"
     assert after_rows == before_rows
+    assert int(effects_left) == 0
 
 
 # ----------------------------------------------------------------------
