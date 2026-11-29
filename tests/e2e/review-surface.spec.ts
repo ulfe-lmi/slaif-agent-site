@@ -1698,3 +1698,368 @@ test("review-surface-retained-heading-effects", async ({ page }) => {
 
   expect(failures(), "unexpected browser failure category").toEqual([]);
 });
+
+// ------------------------------------------------------------------
+// 083-17-a: retained collection projection inputs (authorized read)
+// ------------------------------------------------------------------
+
+type RetainedProjectionInputFact = {
+  operation_id: string;
+  family: string;
+  principal_type: string;
+  principal_id: string;
+  type_id: string;
+  view_id: string;
+  projection_fields: Array<{
+    field_id: string;
+    field_key: string;
+    definition_version: number;
+    localized: boolean;
+  }>;
+};
+
+const RETAINED_PROJECTION_FACT_KEYS = [
+  "family",
+  "operation_id",
+  "principal_id",
+  "principal_type",
+  "projection_fields",
+  "type_id",
+  "view_id",
+];
+
+test("review-surface-retained-collection-projection-inputs", async ({ page }) => {
+  test.setTimeout(600_000); // two real freeze drains, same budget as the heading test
+  const credential = secrets();
+  const project = composeProject();
+  const failures = observe(page);
+
+  await login(page, credential);
+  const siteId = await demoSiteId(page);
+  const csrf = await adminCsrf(page);
+
+  const projectionInputsPath = (
+    workspaceId: string,
+    site: string = siteId,
+    snapshotId?: string,
+  ): string => {
+    let path =
+      `/api/control/v1/sites/${site}/workspaces/${workspaceId}` +
+      `/review/collection-projection-inputs/`;
+    if (snapshotId) path += `?snapshot_id=${snapshotId}`;
+    return path;
+  };
+
+  async function projectionRead(
+    workspaceId: string,
+    headers: Record<string, string> = {},
+    site: string = siteId,
+    snapshotId?: string,
+  ): Promise<{
+    status: number;
+    body: { code: string; message: string };
+    document: Record<string, unknown> | null;
+  }> {
+    // Same envelope handling as headingRead (uniform denial vs document).
+    const response = await page.request.get(
+      projectionInputsPath(workspaceId, site, snapshotId),
+      { headers },
+    );
+    const raw = (await response.json().catch(() => null)) as
+      { error?: { code?: string; message?: string } } | Record<string, unknown> | null;
+    if (raw === null || typeof raw !== "object" || "error" in raw) {
+      const envelope = (raw ?? {}) as {
+        error?: { code?: string; message?: string };
+      };
+      return {
+        status: response.status(),
+        body: {
+          code: envelope.error?.code ?? "",
+          message: envelope.error?.message ?? "",
+        },
+        document: null,
+      };
+    }
+    return {
+      status: response.status(),
+      body: { code: "", message: "" },
+      document: raw,
+    };
+  }
+
+  // ------------------- workspace A: genuine Agent collection view create
+  // with an explicit projection (one covered operation -> one captured
+  // fact, both field decisions retained).
+  const wsA = await createAgentWorkspace(
+    page,
+    siteId,
+    `083/17 projection ${randomHex(4)}`,
+    "L4_SITE_ARCHITECT",
+  );
+  const tokenA = await createCapability(page, siteId, wsA);
+  const agentHeaders = { Authorization: `Bearer ${tokenA}` };
+
+  const typeKey = `proj08317_${randomHex(3)}`;
+  const typeCreated = await page.request.post("/api/agent/v1/content-model/types", {
+    headers: { ...agentHeaders, "Idempotency-Key": crypto.randomUUID() },
+    data: {
+      key: typeKey,
+      labels: { en: "Projection article" },
+      slug_pattern: `/${typeKey}/{slug}`,
+    },
+  });
+  expect(typeCreated.status()).toBe(201);
+  const typeId = String(
+    ((await typeCreated.json()) as { record: { id: string } }).record.id,
+  );
+  expect(typeId).toMatch(UUID_RE);
+
+  const createField = async (position: number, key: string, localized: boolean) => {
+    const response = await page.request.post(
+      `/api/agent/v1/content-model/types/${typeId}/fields`,
+      {
+        headers: { ...agentHeaders, "Idempotency-Key": crypto.randomUUID() },
+        data: {
+          key,
+          label: key,
+          field_type: "short_text",
+          required: false,
+          localized,
+          position,
+        },
+      },
+    );
+    expect(response.status()).toBe(201);
+    return String(((await response.json()) as { record: { id: string } }).record.id);
+  };
+  const bodyFieldId = await createField(0, "body-text", false);
+  const localFieldId = await createField(1, "headline-local", true);
+  expect(bodyFieldId).toMatch(UUID_RE);
+  expect(localFieldId).toMatch(UUID_RE);
+
+  // The 056 wrapper validates the explicit projection, skips the
+  // localized field in the effective projection, and the 083/16
+  // recorder captures the deciding field facts in the SAME transaction.
+  const viewCreated = await page.request.post(
+    `/api/agent/v1/collection-views/types/${typeId}`,
+    {
+      headers: { ...agentHeaders, "Idempotency-Key": crypto.randomUUID() },
+      data: {
+        type_id: typeId,
+        key: `proj-view-${randomHex(3)}`,
+        projection_spec: { fields: ["body-text", "headline-local"] },
+      },
+    },
+  );
+  expect(viewCreated.status()).toBe(201);
+  const viewId = String(
+    ((await viewCreated.json()) as { record: { id: string } }).record.id,
+  );
+  expect(viewId).toMatch(UUID_RE);
+
+  // Fixture oracle for the 083/16 capture: exactly one fact row bound
+  // to the create operation, carrying both field decisions.
+  const factRow = psql(
+    project,
+    `SELECT operation_id || '|' ||
+             (SELECT count(*) FROM jsonb_array_elements(projection_fields))
+       FROM audit.collection_view_field_input
+      WHERE workspace_id = '${wsA}'`,
+  );
+  expect(factRow.split("|").length).toBe(2);
+  const [factOp, factFieldCount] = factRow.split("|") as [string, string];
+  expect(factOp).toMatch(UUID_RE);
+  expect(Number(factFieldCount)).toBe(2);
+  // Order-insensitive containment probe on the two field decisions.
+  expect(
+    psql(
+      project,
+      `SELECT (projection_fields @>
+               '[{"field_id": '${bodyFieldId}', "field_key": "body-text", "localized": false}]'::jsonb) || '|' ||
+             (projection_fields @>
+               '[{"field_id": '${localFieldId}', "field_key": "headline-local", "localized": true}]'::jsonb)
+       FROM audit.collection_view_field_input
+      WHERE workspace_id = '${wsA}'`,
+    ),
+  ).toBe("t|t");
+
+  // --------------------------------------------- human freeze (via the
+  // established real enqueue + real worker drain helpers).
+  const frozenA = await freezeWorkspace(page, siteId, wsA);
+  expect(frozenA.status).toBe(202);
+  await waitForReview(page, project, siteId, wsA);
+
+  const snapARow = psql(
+    project,
+    `SELECT id || '|' || digest FROM control.review_snapshot
+      WHERE workspace_id = '${wsA}'`,
+  );
+  expect(snapARow.split("|").length).toBe(2);
+  const [snapAId, snapADigest] = snapARow.split("|") as [string, string];
+  expect(snapAId).toMatch(UUID_RE);
+  expect(snapADigest).toMatch(/^[0-9a-f]{64}$/);
+  const retentionARow = psql(
+    project,
+    `SELECT fact_count || '|' || facts_bytes || '|' || facts_digest
+       FROM control.collection_projection_review_retention
+      WHERE snapshot_id = '${snapAId}'`,
+  );
+  expect(retentionARow.split("|").length).toBe(3);
+  const [countA, bytesA, digestA] = retentionARow.split("|") as [
+    string,
+    string,
+    string,
+  ];
+  // Exactly the one reviewed covered operation.
+  expect(Number(countA)).toBe(1);
+  expect(Number(bytesA)).toBeGreaterThan(0);
+  expect(digestA).toMatch(/^[0-9a-f]{64}$/);
+
+  // Reference denial: unknown workspace by the authorized caller.
+  const reference = await projectionRead(crypto.randomUUID());
+  expect(reference).toEqual({
+    status: 404,
+    body: {
+      code: "RESOURCE_NOT_FOUND",
+      message: "The resource is not available.",
+    },
+    document: null,
+  });
+
+  // ---------------------- current-pointer read (trusted pointer path)
+  const readFingerprint = (): string =>
+    psql(
+      project,
+      `SELECT (SELECT count(*) FROM control.collection_projection_review_retention) || '|' ||
+             (SELECT count(*) FROM control.review_snapshot) || '|' ||
+             (SELECT count(*) FROM control.review_operation_manifest)`,
+    );
+  const current = await projectionRead(wsA);
+  expect(current.status).toBe(200);
+  const doc = current.document;
+  expect(doc).toBeTruthy();
+  if (!doc) throw new Error("missing projection inputs document");
+  expect(doc["status"]).toBe("captured");
+  expect(doc["schema_version"]).toBe("retained-collection-projection-inputs/v1");
+  expect(doc["snapshot_id"]).toBe(snapAId);
+  expect(doc["snapshot_digest"]).toBe(snapADigest);
+  expect(doc["fact_count"]).toBe(Number(countA));
+  expect(doc["facts_bytes"]).toBe(Number(bytesA));
+  expect(doc["facts_digest"]).toBe(digestA);
+  const facts = doc["facts"] as RetainedProjectionInputFact[];
+  expect(Array.isArray(facts)).toBe(true);
+  expect(facts.length).toBe(Number(countA));
+  for (const fact of facts) {
+    expect(Object.keys(fact).sort()).toEqual([...RETAINED_PROJECTION_FACT_KEYS].sort());
+    expect(fact.operation_id).toMatch(UUID_RE);
+    expect(fact.principal_id).toMatch(UUID_RE);
+    expect(fact.type_id).toMatch(UUID_RE);
+    expect(fact.view_id).toMatch(UUID_RE);
+    expect(Number.isInteger(fact.projection_fields.length)).toBe(true);
+  }
+  const [fact] = facts;
+  if (!fact) throw new Error("missing retained fact");
+  expect(fact).toMatchObject({ family: "agent", principal_type: "capability" });
+  expect(fact.operation_id).toBe(factOp);
+  expect(fact.view_id).toBe(viewId);
+  expect(fact.type_id).toBe(typeId);
+  expect(fact.projection_fields.length).toBe(2);
+  expect(
+    fact.projection_fields.map((item) => [item.field_key, item.localized]).sort(),
+  ).toEqual([
+    ["body-text", false],
+    ["headline-local", true],
+  ]);
+  expect(
+    fact.projection_fields.find((item) => item.field_key === "body-text")?.field_id,
+  ).toBe(bodyFieldId);
+  expect(
+    fact.projection_fields.find((item) => item.field_key === "headline-local")
+      ?.field_id,
+  ).toBe(localFieldId);
+
+  // ---------------------- named snapshot read (exact binding path)
+  const named = await projectionRead(wsA, {}, siteId, snapAId);
+  expect(named.status).toBe(200);
+  expect(named.document).toEqual(doc);
+  expect(named.document).toMatchObject({ snapshot_id: snapAId });
+
+  // ------------------- workspace B: frozen without a covered
+  // collection view create -> captured with an EMPTY facts array
+  // (distinct from unavailable), mirroring the heading test's wsB.
+  const wsB = await createAgentWorkspace(
+    page,
+    siteId,
+    `083/17 projection empty ${randomHex(4)}`,
+    "L2_SITE_EDITOR",
+  );
+  const frozenB = await freezeWorkspace(page, siteId, wsB);
+  expect(frozenB.status).toBe(202);
+  await waitForReview(page, project, siteId, wsB);
+  const snapBId = psql(
+    project,
+    `SELECT id FROM control.review_snapshot
+      WHERE workspace_id = '${wsB}'`,
+  );
+  expect(snapBId).toMatch(UUID_RE);
+  const empty = await projectionRead(wsB);
+  expect(empty.status).toBe(200);
+  expect(empty.document).toMatchObject({
+    status: "captured",
+    snapshot_id: snapBId,
+    fact_count: 0,
+    facts: [],
+  });
+
+  // Cross-workspace named lookup: the snapshot row's own
+  // site/workspace binding is checked, so the other workspace's
+  // snapshot is a uniform refusal (no oracle).
+  expect((await projectionRead(wsA, {}, siteId, snapBId)).status).toBe(404);
+  expect((await projectionRead(wsB, {}, siteId, snapAId)).status).toBe(404);
+  // Unknown snapshot id: same uniform refusal.
+  expect((await projectionRead(wsA, {}, siteId, crypto.randomUUID())).status).toBe(404);
+
+  // ------------------------------ uniform denial matrix (no oracle)
+  // Nonmember: real vs random workspace ids are indistinguishable.
+  const nonmember = seedHumanSession(project, credential.fixtureUserOne);
+  expect(await projectionRead(wsA, { cookie: nonmember.cookie })).toEqual(reference);
+  expect(
+    await projectionRead(crypto.randomUUID(), { cookie: nonmember.cookie }),
+  ).toEqual(reference);
+  // Wrong-site binding: real workspace under another site.
+  expect(await projectionRead(wsA, {}, PARITY_SITE_ID)).toEqual(reference);
+  // Fresh ACTIVE workspace without a snapshot: indistinguishable.
+  const wsFresh = await createAgentWorkspace(
+    page,
+    siteId,
+    `083/17 projection active ${randomHex(4)}`,
+    "L2_SITE_EDITOR",
+  );
+  expect(await projectionRead(wsFresh)).toEqual(reference);
+  // Malformed snapshot id query: framework-layer validation refusal.
+  const crafted = await page.request.get(
+    `${projectionInputsPath(wsA)}?snapshot_id=not-a-uuid`,
+  );
+  expect(crafted.status()).toBe(422);
+  expect((await crafted.json()) as { error: unknown }).toMatchObject({
+    error: { code: "VALIDATION_ERROR" },
+  });
+
+  // -------------------------------- read is side-effect-free + 405s
+  const before = readFingerprint();
+  for (let index = 0; index < 3; index += 1) {
+    expect((await projectionRead(wsA)).status).toBe(200);
+    expect((await projectionRead(wsB)).status).toBe(200);
+  }
+  expect(readFingerprint()).toBe(before);
+  for (const method of ["POST", "PATCH", "DELETE"] as const) {
+    const response = await page.request.fetch(projectionInputsPath(wsA), {
+      method,
+      headers: { "X-CSRF-Token": csrf },
+      data: {},
+    });
+    expect(response.status(), method).toBe(405);
+  }
+
+  expect(failures(), "unexpected browser failure category").toEqual([]);
+});

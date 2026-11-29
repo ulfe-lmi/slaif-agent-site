@@ -51,6 +51,7 @@ _PHASE_ERROR_CODES = {
     "provenance": "SNAPSHOT_COMPLETE_FAILED",
     "complete": "SNAPSHOT_COMPLETE_FAILED",
     "retention": "HEADING_RETENTION_FAILED",
+    "collection_retention": "COLLECTION_PROJECTION_RETENTION_FAILED",
 }
 _DOMAIN_ERROR_CODES = {
     "REVIEW_WORKSPACE_NOT_FOUND": "STATE_DRIFT",
@@ -109,6 +110,23 @@ _DOMAIN_ERROR_CODES = {
     "HEADING_RETENTION_BINDING": "HEADING_RETENTION_FAILED",
     "HEADING_RETENTION_BINDING_MISMATCH": "HEADING_RETENTION_FAILED",
     "HEADING_RETENTION_OVER_BUDGET": "HEADING_RETENTION_FAILED",
+    # 083/17 retained collection-projection-inputs capture (trusted
+    # definer): a known inconsistent binding or budget violation
+    # refuses the whole locked freeze transaction - one stable
+    # terminal code.
+    "COLLECTION_PROJECTION_RETENTION_INPUT": ("COLLECTION_PROJECTION_RETENTION_FAILED"),
+    "COLLECTION_PROJECTION_RETENTION_NOT_READY": (
+        "COLLECTION_PROJECTION_RETENTION_FAILED"
+    ),
+    "COLLECTION_PROJECTION_RETENTION_BINDING": (
+        "COLLECTION_PROJECTION_RETENTION_FAILED"
+    ),
+    "COLLECTION_PROJECTION_RETENTION_BINDING_MISMATCH": (
+        "COLLECTION_PROJECTION_RETENTION_FAILED"
+    ),
+    "COLLECTION_PROJECTION_RETENTION_OVER_BUDGET": (
+        "COLLECTION_PROJECTION_RETENTION_FAILED"
+    ),
 }
 
 
@@ -394,6 +412,22 @@ async def run_freeze_job(
                     phase = "retention"
                     await connection.fetchval(
                         "SELECT control.slaif_review_retain_heading_facts($1, $2)",
+                        workspace_id,
+                        site_id,
+                    )
+                    # Step 6c: bind the genuine 083_001 collection
+                    # projection inputs of this workspace to the
+                    # same immutable review, in this SAME locked
+                    # transaction (atomic with the snapshot row,
+                    # the companion row, the pointer and the job
+                    # state): a known inconsistent binding or
+                    # budget violation refuses the whole freeze
+                    # with no partial state.
+                    phase = "collection_retention"
+                    await connection.fetchval(
+                        "SELECT"
+                        " control.slaif_review_retain_collection_projection_inputs("
+                        "$1, $2)",
                         workspace_id,
                         site_id,
                     )

@@ -167,6 +167,7 @@ NEW_PACKAGE_FILES = {
     "slaif_agent_site/db/alembic/versions/081_001_retained_heading_review_facts.py",
     "slaif_agent_site/db/alembic/versions/082_001_same_workspace_re_review.py",
     "slaif_agent_site/db/alembic/versions/083_001_collection_view_field_input.py",
+    "slaif_agent_site/db/alembic/versions/084_001_retained_collection_projection_inputs.py",
     "slaif_agent_site/db/connections.py",
     "slaif_agent_site/db/executor.py",
     "slaif_agent_site/db/migrations.py",
@@ -649,8 +650,9 @@ def test_locked_foundation_artifact_hash_constants_are_sha256() -> None:
 
 
 def test_alembic_graph_and_offline_sql_need_no_locator_or_network() -> None:
-    assert migration_heads() == ("083_001",)
+    assert migration_heads() == ("084_001",)
     assert migration_history() == (
+        "084_001",
         "083_001",
         "082_001",
         "081_001",

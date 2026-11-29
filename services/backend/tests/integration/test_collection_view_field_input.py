@@ -622,9 +622,43 @@ async def test_083_16a_downgrade_safe_conditional_and_ratchet(
     """Empty table rolls back the exact legacy body; recorded facts ratchet."""
 
     database = agent_site_database
-    # Real migrations to the 083_001 head (fresh fixture is unmigrated).
+    # Real migrations to the 084_001 head (fresh fixture is unmigrated).
     await upgrade(database.settings)
     await reconcile(database.settings)
+
+    # 083-17-a: the new head sits one revision above the targeted
+    # 083_001 contract.  With an EMPTY retention table the 084_001
+    # downgrade step is safe: it drops only its own artifacts and leaves
+    # the 083_001 field-input surface exactly in place for the targeted
+    # step below.
+    async with _owner(database) as owner:
+        head = await owner.fetchval(
+            "SELECT version_num::text FROM control.alembic_version"
+        )
+        empty = await owner.fetchval(f"SELECT count(*) FROM {_FACTS_TABLE}")
+    assert head == "084_001"
+    assert int(empty) == 0
+
+    await run_migration(
+        database.settings.resolved_owner_dsn(),
+        expected_database=database.name,
+        operation="downgrade",
+        revision="083_001",
+    )
+    async with _owner(database) as owner:
+        head = await owner.fetchval(
+            "SELECT version_num::text FROM control.alembic_version"
+        )
+        retention_gone = await owner.fetchval(
+            "SELECT to_regclass("
+            "'control.collection_projection_review_retention') IS NULL"
+        )
+        facts_intact = await owner.fetchval(
+            f"SELECT to_regclass('{_FACTS_TABLE}') IS NOT NULL"
+        )
+    assert head == "083_001"
+    assert retention_gone is True
+    assert facts_intact is True
 
     # --- (b) Safe conditional: the database is now at the 083_001 head with
     #     an EMPTY facts table, so the direct one-step downgrade runs.
@@ -674,12 +708,13 @@ async def test_083_16a_downgrade_safe_conditional_and_ratchet(
     assert legacy_view_id is not None
     assert table_still_gone is True
 
-    # Re-upgrade restores the capture surface.
+    # Re-upgrade to the current head restores the capture surface and
+    # the 084 retention surface.
     await run_migration(
         database.settings.resolved_owner_dsn(),
         expected_database=database.name,
         operation="upgrade",
-        revision="083_001",
+        revision="084_001",
     )
     async with _owner(database) as owner:
         head = await owner.fetchval(
@@ -688,12 +723,18 @@ async def test_083_16a_downgrade_safe_conditional_and_ratchet(
         validator_back = await owner.fetchval(
             "SELECT to_regprocedure($1) IS NOT NULL", _VALIDATOR_SIGNATURE
         )
-    assert head == "083_001"
+        retention_back = await owner.fetchval(
+            "SELECT to_regclass("
+            "'control.collection_projection_review_retention') IS NOT NULL"
+        )
+    assert head == "084_001"
     assert validator_back is True
+    assert retention_back is True
 
     # --- (a) Recorded facts: the operator path refuses first (081 guard),
-    #     and the direct one-step downgrade raises the 083 ratchet; the head
-    #     and every fact are left exactly as found.
+    #     and the direct downgrade to 082_001 - passing the empty 084_001
+    #     step and stopping at the 083_001 ratchet - leaves the head and
+    #     every fact exactly as found.
     await seed_field_input_pair(database)
     async with _owner(database) as owner:
         before_head = await owner.fetchval(
@@ -702,7 +743,7 @@ async def test_083_16a_downgrade_safe_conditional_and_ratchet(
         before_rows = await owner.fetch(
             f"SELECT * FROM {_FACTS_TABLE} ORDER BY operation_id"
         )
-    assert before_head == "083_001"
+    assert before_head == "084_001"
     assert len(before_rows) == 2
 
     with pytest.raises(BootstrapStateError, match="retained heading review facts"):
@@ -726,7 +767,7 @@ async def test_083_16a_downgrade_safe_conditional_and_ratchet(
         after_rows = await owner.fetch(
             f"SELECT * FROM {_FACTS_TABLE} ORDER BY operation_id"
         )
-    assert after_head == "083_001"
+    assert after_head == "084_001"
     assert after_rows == before_rows
 
 

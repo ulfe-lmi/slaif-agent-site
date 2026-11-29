@@ -108,6 +108,7 @@ _COMPLETION = [
     "test_heading_row_effects.py",
     "test_retained_heading_review_facts.py",
     "test_collection_view_field_input.py",
+    "test_retained_collection_projection_inputs.py",
 ]
 COMPLETION = "uv run --frozen pytest " + " ".join(
     f"services/backend/tests/integration/{name}" for name in _COMPLETION
