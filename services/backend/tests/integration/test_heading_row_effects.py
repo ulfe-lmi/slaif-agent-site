@@ -2891,7 +2891,7 @@ async def test_facts_authority_boundaries_and_downgrade_ratchet(
         database.settings.resolved_owner_dsn(), expected_database=database.name
     ) as owner:
         before = await owner.fetchrow("SELECT version_num FROM control.alembic_version")
-        assert before["version_num"] == "082_001"
+        assert before["version_num"] == "083_001"
 
     with pytest.raises(BootstrapStateError, match="retained heading review facts"):
         await downgrade(database.settings)

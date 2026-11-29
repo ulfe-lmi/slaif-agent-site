@@ -95,6 +95,13 @@ _DOWNGRADE_RETAINED_HEADING_REVIEW_FACTS = (
     "unbound from its snapshot and manifest identity"
 )
 
+_DOWNGRADE_COLLECTION_VIEW_FIELD_INPUT = (
+    "bootstrap downgrade refused: recorded collection-view field input "
+    "facts (migration 083_001) must be preserved; removing the capture "
+    "surface while fact rows exist would leave the recorded validation "
+    "inputs unbound from their operations and trusted completions"
+)
+
 
 class BootstrapStateError(RuntimeError):
     """A bootstrap invariant failed without carrying credential material."""
@@ -633,6 +640,38 @@ async def _assert_no_retained_heading_review_facts_downgrade(
     raise BootstrapStateError(_DOWNGRADE_RETAINED_HEADING_REVIEW_FACTS)
 
 
+async def _assert_collection_view_field_input_downgrade(
+    connection: Any,
+) -> None:
+    """Operator-path preflight for the collection-view field input facts.
+
+    The operator always downgrades to base, so ANY head retaining the
+    083_001 collection-view field input facts - the current head or a
+    later one - is checked before effects: recorded fact rows bind the
+    validator's effective field inputs to the exact server operation
+    and its trusted completion, and removing the capture surface while
+    rows exist would leave that evidence uninterpretable.  The check is
+    CONDITIONAL on live state (the safe rollback contract of this
+    revision): an empty facts table refuses nothing at the operator
+    preflight, and the 083_001 Alembic downgrade body is the conditional
+    line of defense for direct migration invocations.  The check reads
+    product catalog metadata only (table presence and row count, like
+    the retained-v2 preflight); the refusal happens before the
+    readiness PENDING marker is committed, before the content COW
+    disable, and before any migration step, so readiness, COW state,
+    grants, canonical and pending rows and the fact history are left
+    exactly as found.
+    """
+    if await connection.fetchval(
+        "SELECT to_regclass('audit.collection_view_field_input') IS NULL"
+    ):
+        return
+    if await connection.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM audit.collection_view_field_input)"
+    ):
+        raise BootstrapStateError(_DOWNGRADE_COLLECTION_VIEW_FIELD_INPUT)
+
+
 async def _assert_no_heading_row_effect_downgrade(
     connection: Any,
 ) -> None:
@@ -699,6 +738,7 @@ async def downgrade(settings: BootstrapSettings) -> None:
             "SELECT version_num::text FROM control.alembic_version"
         )
         await _assert_no_retained_heading_review_facts_downgrade(connection)
+        await _assert_collection_view_field_input_downgrade(connection)
         await _assert_no_heading_row_effect_downgrade(connection)
         await _assert_no_reviewed_operation_binding_downgrade(connection)
         await _assert_no_completion_provenance_downgrade(connection)
