@@ -732,7 +732,7 @@ async def test_083_18a_downgrade_empty_restores_exact_legacy_writer(
             f"SELECT to_regclass('{_FACTS_TABLE}') IS NULL"
         )
         check_gone = await owner.fetchval(
-            f"SELECT to_regprocedure('{_CHECK_QUALIFIED}') IS NULL"
+            f"SELECT to_regprocedure('{_CHECK_QUALIFIED}()') IS NULL"
         )
         writer_def = await owner.fetchval(
             "SELECT pg_get_functiondef($1::regprocedure)", _UPDATE_QUALIFIED
