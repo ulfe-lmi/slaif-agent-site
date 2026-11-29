@@ -1752,7 +1752,7 @@ async def test_retention_authority_boundaries_and_downgrade_ratchet(
     #    081 and the 082 surfaces are left exactly as found.
     async with _owner(database) as owner:
         before = await owner.fetchrow("SELECT version_num FROM control.alembic_version")
-        assert before["version_num"] == "082_001"
+        assert before["version_num"] == "083_001"
         retention_rows = await owner.fetchval(
             "SELECT count(*) FROM control.heading_review_retention"
         )
@@ -1770,7 +1770,7 @@ async def test_retention_authority_boundaries_and_downgrade_ratchet(
     assert getattr(underlying, "sqlstate", None) == "P0001"
     async with _owner(database) as owner:
         after = await owner.fetchrow("SELECT version_num FROM control.alembic_version")
-        assert after["version_num"] == "082_001"
+        assert after["version_num"] == "083_001"
         assert (
             await owner.fetchval(
                 "SELECT count(*) FROM control.heading_review_retention"

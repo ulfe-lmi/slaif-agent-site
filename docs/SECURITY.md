@@ -662,3 +662,95 @@ selection would silently render the first retained snapshot; in a
 single-snapshot-only state the rollback to 071 semantics is exact,
 and the 081 downgrade ratchet refuses any further step before the
 earlier downgrades can see the retained snapshots.
+
+The collection-view field input facts (revision `083_001`, increment
+083/16) record the bounded field inputs used by Agent collection
+projection validation. A successful Agent collection-view creation
+with an explicit field projection stores ONE bounded fact record in
+`audit.collection_view_field_input` in the SAME transaction as the
+COW view write, the family audit row and the 078 trusted
+completion: the exact server-owned operation (primary key, so the
+same operation records at most once and a rolled-back request
+leaves no row), the site, workspace, content type and created view,
+and the exact bounded array of field records the deciding
+projection validation used — one object per projected field with
+field id, key, definition version and the validator-relevant
+`localized` fact, including the localized-skip decision rows. The
+array is captured INSIDE the actual validation: the re-emitted 048
+create definer delegates to a new private create-only variant of
+the 056 wrapper whose explicit-projection branch performs the
+existing shape, bounds, existence, reserved-name and localized
+checks in the same bounded per-field loop and returns the exact
+record that loop used (the same row that drove the existence and
+localized handling); the unchanged non-projection validation
+(filter, sort, pagination, shape, size and node bounds) is
+delegated to the historical base validator with an already
+validated empty projection, so the projection rows are never
+re-read and the captured record cannot diverge from the deciding
+row. The historical shared validator is untouched for the update
+definer and all other callers, and 048 still stores the raw
+projection unchanged in `projection_spec` while 056 narrows only
+the projection delegated to its base validator — both semantics
+preserved. A stored EMPTY array means an explicit empty projection;
+NO record means the operation is uncovered or historical (a
+projection without a `fields` key, the update and Editor entry
+points, and pre-083 operations all leave no rows), so the absence
+of a record never claims a covered operation.
+
+No record can commit unbound: a DEFERRABLE INITIALLY DEFERRED
+constraint trigger re-checks at COMMIT time that the same operation
+carries a genuine completed 078 completion — the exact
+`audit.mutation_completion` row (operation, family `agent`, site,
+workspace, resource type `collection_view`, resource id = the
+created view, disposition `completed`), the matching family audit
+row (`audit.agent_mutation`) and the completed family ledger
+reservation — and a missing or mismatched completion refuses the
+commit (`COLLECTION_VIEW_FIELD_INPUT_COMPLETION_UNBOUND`, P0001),
+rolling the staged view write and the record back together. The
+same trigger refuses a malformed member shape (a non-object
+element, a missing key, a malformed field id/key or definition
+version, a non-boolean localized fact, or a duplicated field key)
+with `COLLECTION_VIEW_FIELD_INPUT_MALFORMED` (P0001) —
+defense-in-depth over the trusted constructor that is the only
+writer.
+
+The grant surface is exactly the existing create surface. The table
+`audit.collection_view_field_input` is owner-owned with no PUBLIC
+or role grants; the private validator variant
+`content.slaif_agent_collection_view_query_validate_facts` and the
+deferred check function
+`control.slaif_collection_view_field_input_completion_check` are
+owner-internal (NO role EXECUTE); and the re-emitted create
+definer keeps the exact 048 EXECUTE surface, and its externally
+supported shape, bounds, scope, option and error behavior are
+preserved — but its SQL validation is no longer byte-identical to
+the 048 body: the create-only variant's explicit-projection loop
+is the authoritative validation, and the redundant projection
+reads after validation were removed. Every runtime principal
+(control, editor, agent, reviewer, review worker, public and
+preview readers, scheduler, media) is denied SELECT and INSERT on
+the facts table at its real provisioned login. No HTTP API, no
+public endpoint, no
+capability, quota or scope change and no foundation change are
+introduced; the only new trusted-path effect is the single record
+INSERT after the view receives its id, under the
+transaction-scoped advisory lock on the operation id (the same key
+as the 078 completion journal), so the two locks compose.
+
+Downgrade is a SAFE CONDITIONAL rollback (unlike the immutable
+078-082 ratchets): with an EMPTY table it restores the legacy 048
+create body (byte-identical apart from the declared result type,
+which the online migration preserves exactly from the existing
+definer bound to the 048 signature — COW enablement renames the
+table and leaves that result type bound to the renamed base-table
+type, so the online path resolves the signature via
+`to_regprocedure` and refuses a missing definer) with its exact
+grant surface, then drops the constraint trigger, the check
+function, the private validator variant and the table. Once any
+record exists it refuses before any effect
+(`COLLECTION_VIEW_FIELD_INPUT_DOWNGRADE_UNSUPPORTED`, P0001),
+holding an ACCESS EXCLUSIVE lock on the facts table across the
+emptiness test and the drop so a concurrent insertion cannot land
+between them; the bootstrap operator path carries the matching
+conditional preflight after the existing 081 guard, so the
+existing refusal ordering and messages are unchanged.

@@ -1288,7 +1288,7 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
             before = await owner.fetchrow(
                 "SELECT version_num FROM control.alembic_version"
             )
-            assert str(before["version_num"]) == "082_001"
+            assert str(before["version_num"]) == "083_001"
             snapshot_bytes = await owner.fetch(
                 "SELECT id, digest, payload FROM control.review_snapshot"
                 " WHERE workspace_id = $1 ORDER BY id",
@@ -1346,7 +1346,7 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
             after = await owner.fetchrow(
                 "SELECT version_num FROM control.alembic_version"
             )
-            assert str(after["version_num"]) == "082_001"
+            assert str(after["version_num"]) == "083_001"
             snapshot_bytes_after = await owner.fetch(
                 "SELECT id, digest, payload FROM control.review_snapshot"
                 " WHERE workspace_id = $1 ORDER BY id",
@@ -1381,7 +1381,7 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
             after_op = await owner.fetchrow(
                 "SELECT version_num FROM control.alembic_version"
             )
-            assert str(after_op["version_num"]) == "082_001"
+            assert str(after_op["version_num"]) == "083_001"
     finally:
         await boundary.stop()
         await pool.close()

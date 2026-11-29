@@ -1838,7 +1838,7 @@ async def test_quiescent_078_to_079_upgrade_preserves_history(
     await upgrade(database.settings)
     result = await reconcile(database.settings)
     assert result.safe
-    assert result.revision == "082_001"
+    assert result.revision == "083_001"
 
     # ALL pre-079 history preserved byte-exact; no synthetic journal.
     assert await _family_history(database) == history_before
@@ -1960,7 +1960,7 @@ async def test_quiescent_078_to_079_upgrade_preserves_history(
         await downgrade(database.settings)
     after_refusal = await _full_state(database)
     _assert_state_equal(before_refusal, after_refusal)
-    assert after_refusal["revision"] == "082_001"
+    assert after_refusal["revision"] == "083_001"
 
     # Direct downgrade from the current head: the whole chain runs in
     # one transaction, so the 081_001 body's refusal of the 081 -> 080
@@ -1978,7 +1978,7 @@ async def test_quiescent_078_to_079_upgrade_preserves_history(
     assert "HEADING_RETENTION_DOWNGRADE_UNSUPPORTED" in str(underlying)
     assert getattr(underlying, "sqlstate", None) == "P0001"
     after_direct = await _full_state(database)
-    assert after_direct["revision"] == "082_001"
+    assert after_direct["revision"] == "083_001"
     _assert_state_equal(before_refusal, after_direct)
     async with owner_connection(
         database.settings.resolved_owner_dsn(),
