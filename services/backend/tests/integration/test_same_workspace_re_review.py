@@ -33,6 +33,7 @@ import asyncpg
 import httpx
 import pytest
 from conftest import AgentSiteDatabase
+from pre084_companion_arrangement import arrange_pre084_companion_shape
 from pydantic import SecretStr
 from slaif_agent_site.agent_api.app import create_app as create_agent_app
 from slaif_agent_site.agent_api.config import (
@@ -1237,6 +1238,7 @@ async def _reach_retained_two_snapshots(
         "x_ws": x_ws,
         "w_ws": w_ws,
         "snap_w_id": w_pointer,
+        "snap_x_id": x_pointer,
         "rr_job_id": rr_job_id,
     }
 
@@ -1305,42 +1307,16 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
         # capture, and that downgrade guard refuses on ANY retained
         # row.  The real freezes above captured exactly the two
         # companion rows for these snapshots with no covered
-        # collection projection operation, so assert their exact
-        # captured-empty shape, then remove ONLY those provably
-        # empty companion rows.  The real review snapshots and
-        # operation manifests are preserved untouched, and the
+        # collection projection operation, so the helper asserts
+        # their exact captured-empty shape and removes only those
+        # provably-empty companion rows.  The real review snapshots
+        # and operation manifests are preserved untouched, and the
         # production retention guard is unchanged.
-        async with owner_connection(
-            owner_dsn, expected_database=database.name
-        ) as owner:
-            companions = await owner.fetch(
-                "SELECT r.snapshot_id, r.site_id, r.workspace_id,"
-                " r.schema_version, r.fact_count, r.facts"
-                " FROM control.collection_projection_review_retention"
-                " AS r JOIN control.review_snapshot AS s"
-                " ON s.id = r.snapshot_id"
-                " WHERE s.workspace_id = ANY($1::uuid[])"
-                " ORDER BY r.snapshot_id",
-                [w_ws, facts["x_ws"]],
-            )
-        assert len(companions) == 2
-        for companion in companions:
-            assert companion["schema_version"] == (
-                "retained-collection-projection-inputs/v1"
-            )
-            assert companion["site_id"] == facts["ids"]["site_id"]
-            assert companion["fact_count"] == 0
-            assert _facts_list(companion["facts"]) == []
-        async with owner_connection(
-            owner_dsn, expected_database=database.name
-        ) as owner:
-            deleted = await owner.execute(
-                "DELETE FROM control.collection_projection_review_retention"
-                " WHERE snapshot_id = ANY($1::uuid[])"
-                "   AND fact_count = 0 AND facts = '[]'::jsonb",
-                [companion["snapshot_id"] for companion in companions],
-            )
-        assert deleted == "DELETE 2"
+        await arrange_pre084_companion_shape(
+            owner_dsn,
+            expected_database=database.name,
+            snapshot_ids=[facts["snap_w_id"], facts["snap_x_id"]],
+        )
 
         # In-flight re-review (FREEZING with a current pointer):
         # refused before any effect.
@@ -1377,33 +1353,13 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
         # provably-empty companion row for the new W snapshot;
         # arrange the historical shape again before the next attempt
         # (same test-only setup; real snapshot and manifest kept).
-        async with owner_connection(
-            owner_dsn, expected_database=database.name
-        ) as owner:
-            late_companions = await owner.fetch(
-                "SELECT r.snapshot_id, r.schema_version, r.fact_count,"
-                " r.facts FROM control.collection_projection_review_retention"
-                " AS r JOIN control.review_snapshot AS s"
-                " ON s.id = r.snapshot_id"
-                " WHERE s.workspace_id = $1 ORDER BY r.snapshot_id",
-                w_ws,
-            )
-        assert len(late_companions) == 1
-        assert late_companions[0]["schema_version"] == (
-            "retained-collection-projection-inputs/v1"
+        late_pointer = (await _workspace_state(database, w_ws))[1]
+        assert late_pointer is not None
+        await arrange_pre084_companion_shape(
+            owner_dsn,
+            expected_database=database.name,
+            snapshot_ids=[late_pointer],
         )
-        assert late_companions[0]["fact_count"] == 0
-        assert _facts_list(late_companions[0]["facts"]) == []
-        async with owner_connection(
-            owner_dsn, expected_database=database.name
-        ) as owner:
-            deleted = await owner.execute(
-                "DELETE FROM control.collection_projection_review_retention"
-                " WHERE snapshot_id = $1"
-                "   AND fact_count = 0 AND facts = '[]'::jsonb",
-                late_companions[0]["snapshot_id"],
-            )
-        assert deleted == "DELETE 1"
 
         # Retained multi-snapshot: refused before any effect, at the
         # same step, with the state left exactly as found.
@@ -1516,43 +1472,16 @@ async def test_re_review_downgrade_safe_rollback_single_snapshot(
         # capture, and that downgrade guard refuses on ANY retained
         # row.  The real freeze above captured exactly the one
         # companion row for this snapshot with no covered collection
-        # projection operation, so assert its exact captured-empty
-        # shape, then remove ONLY that provably-empty companion row.
-        # The real review snapshot and operation manifest are
-        # preserved untouched, and the production retention guard is
-        # unchanged.
-        async with owner_connection(
-            owner_dsn, expected_database=database.name
-        ) as owner:
-            companions = await owner.fetch(
-                "SELECT r.snapshot_id, r.site_id, r.workspace_id,"
-                " r.schema_version, r.fact_count, r.facts"
-                " FROM control.collection_projection_review_retention"
-                " AS r JOIN control.review_snapshot AS s"
-                " ON s.id = r.snapshot_id"
-                " WHERE s.workspace_id = $1 ORDER BY r.snapshot_id",
-                workspace_id,
-            )
-        assert len(companions) == 1
-        companion = companions[0]
-        assert companion["schema_version"] == (
-            "retained-collection-projection-inputs/v1"
+        # projection operation, so the helper asserts its exact
+        # captured-empty shape and removes only that provably-empty
+        # companion row.  The real review snapshot and operation
+        # manifest are preserved untouched, and the production
+        # retention guard is unchanged.
+        await arrange_pre084_companion_shape(
+            owner_dsn,
+            expected_database=database.name,
+            snapshot_ids=[pointer],
         )
-        assert companion["site_id"] == site_id
-        assert companion["workspace_id"] == workspace_id
-        assert companion["snapshot_id"] == pointer
-        assert companion["fact_count"] == 0
-        assert _facts_list(companion["facts"]) == []
-        async with owner_connection(
-            owner_dsn, expected_database=database.name
-        ) as owner:
-            deleted = await owner.execute(
-                "DELETE FROM control.collection_projection_review_retention"
-                " WHERE snapshot_id = $1"
-                "   AND fact_count = 0 AND facts = '[]'::jsonb",
-                companion["snapshot_id"],
-            )
-        assert deleted == "DELETE 1"
 
         # The compatible downgrade runs 084/083 over their empty
         # artifacts and 082 -> 081 restores the 071/070 bodies
