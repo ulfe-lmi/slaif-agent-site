@@ -277,6 +277,49 @@ async def get_workspace_review_heading_effects(
     return cast("dict[str, Any]", document)
 
 
+@router.get("/{workspace_id}/review/collection-projection-inputs/")
+async def get_workspace_review_collection_projection_inputs(
+    site_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    snapshot_id: Annotated[UUID | None, Query()] = None,
+) -> dict[str, Any]:
+    """The retained collection projection inputs of the current review.
+
+    The existing authorized review boundary: same human membership
+    gate and uniform 404 mapping as the review document and the
+    retained heading effects read.  A pre-feature snapshot is
+    ``status: unavailable``; a captured empty set is ``status:
+    captured`` with an empty facts array; a captured operation whose
+    explicit projection was empty is a served record whose
+    ``projection_fields`` is the exact empty array.
+
+    Without ``snapshot_id`` the CURRENT review follows the trusted
+    pointer; with it, the retained lookup binds that EXACT snapshot
+    (its site/workspace association is checked against the snapshot
+    row itself), so a retained review can be reopened independently
+    of the pointer.
+    """
+    database = _database(request)
+    authority = await _authorize_workspace_read(request, database, site_id)
+    try:
+        document = await database.human_agent_workspace_review_collection_projection_inputs_read(
+            workspace_id,
+            site_id,
+            snapshot_id,
+            authority.session.user_account_id,
+        )
+    except Exception as exc:
+        # One stable internal class; every gate failure is the same
+        # uniform 404 (no oracle), matching the review document.
+        if "REVIEW_READ_UNAVAILABLE" in str(exc):
+            raise ResourceNotFoundError() from None
+        raise ServiceUnavailableError() from None
+    if document is None:
+        raise ResourceNotFoundError()
+    return cast("dict[str, Any]", document)
+
+
 class ReReviewWorkspaceRequest(BaseModel):
     """Strict re-review body: the exact one field, nothing else.
 

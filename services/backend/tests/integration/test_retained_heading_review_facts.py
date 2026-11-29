@@ -51,6 +51,7 @@ import asyncpg
 import httpx
 import pytest
 from conftest import AgentSiteDatabase
+from pre084_companion_arrangement import arrange_pre084_companion_shape
 from slaif_agent_site.bootstrap.service import (
     BootstrapStateError,
     downgrade,
@@ -1634,7 +1635,10 @@ async def test_retention_authority_boundaries_and_downgrade_ratchet(
     """The retention table stays owner-only, the capture definer is
     worker-only, the read definer is control-only, and the downgrade
     ratchet refuses at both the operator and the direct Alembic level
-    with the state left exactly as found."""
+    with the state left exactly as found.  Test-only setup: the real
+    freeze's provably-empty 084 companion row is asserted and removed
+    first so the historical 081 -> 080 path is the one exercised;
+    the real review snapshot and operation manifest are preserved."""
 
     database = agent_site_database
     ids = await _seed_site(database, media_root=None, with_ops=False)
@@ -1750,12 +1754,32 @@ async def test_retention_authority_boundaries_and_downgrade_ratchet(
     #    081 -> 080 step rolls the chain back including the
     #    function-only 082 step; the retention history and both the
     #    081 and the 082 surfaces are left exactly as found.
+    #    Test-only arrangement of the historical fixture shape: the
+    #    081 ratchet under test predates 084_001's retention capture,
+    #    and that downgrade guard refuses on ANY retained row.  The
+    #    real freeze above captured exactly the one companion row
+    #    for this snapshot with no covered collection projection
+    #    operation, so the helper asserts its exact captured-empty
+    #    shape and removes only that provably-empty companion row.
+    #    The real review snapshot and operation manifest are
+    #    preserved untouched, and the production retention guard is
+    #    unchanged.
     async with _owner(database) as owner:
         before = await owner.fetchrow("SELECT version_num FROM control.alembic_version")
-        assert before["version_num"] == "083_001"
+        assert before["version_num"] == "084_001"
         retention_rows = await owner.fetchval(
             "SELECT count(*) FROM control.heading_review_retention"
         )
+        snapshot_id = await owner.fetchval(
+            "SELECT review_snapshot_id FROM control.workspace WHERE id = $1",
+            ws,
+        )
+    assert snapshot_id is not None
+    await arrange_pre084_companion_shape(
+        database.settings.resolved_owner_dsn(),
+        expected_database=database.name,
+        snapshot_ids=[snapshot_id],
+    )
     with pytest.raises(BootstrapStateError, match="retained heading review facts"):
         await downgrade(database.settings)
     with pytest.raises(DBAPIError) as direct_exc:
@@ -1770,7 +1794,7 @@ async def test_retention_authority_boundaries_and_downgrade_ratchet(
     assert getattr(underlying, "sqlstate", None) == "P0001"
     async with _owner(database) as owner:
         after = await owner.fetchrow("SELECT version_num FROM control.alembic_version")
-        assert after["version_num"] == "083_001"
+        assert after["version_num"] == "084_001"
         assert (
             await owner.fetchval(
                 "SELECT count(*) FROM control.heading_review_retention"

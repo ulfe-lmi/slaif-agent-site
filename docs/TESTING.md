@@ -1188,3 +1188,129 @@ tests on the disposable cluster:
 The module runs unfiltered as the tenth exact module path of the
 trusted mutation-completion (TC) command in the existing PostgreSQL
 14..18 Group B children, with no `-k` selection.
+
+## Retained collection projection inputs (083/17)
+
+The retained collection projection inputs increment (083/17, revision
+`084_001`) binds the already-recorded `collection-view-field-input/v1`
+facts of the exact reviewed operation set to the immutable review, on
+the same real locked freeze transaction the 081 retained heading
+facts use. The focused
+`test_retained_collection_projection_inputs.py` module adds six real
+native tests on the disposable cluster:
+
+- Real lifecycle: all four human operations (freeze, accept,
+  re-review, discard) stage through the real public Control HTTP
+  routes (`202` durable job, real worker claim and run), and the
+  owner inspects the durable state. Workspace A freezes first at the
+  base revision and retains exactly one `retained-collection-projection-inputs/v1`
+  record, field-for-field the stored 083/16 fact record (the
+  principal resolved from the companion manifest's completed 078
+  identity, the exact stored `projection_fields` array in stored
+  order), bound to the exact site, workspace, snapshot id and digest
+  and the operation manifest digest. Workspace B freezes second with
+  the equal-definition-counter pair of 083/16, so the retained field
+  state differs across workspaces exactly in the `localized` fact. A
+  real accept of B publishes (the revision advances) and leaves B's
+  retained row byte-for-byte unchanged; a stale HTTP accept of A's
+  snapshot is a durable `SITE_REVISION_CHANGED` refusal with A's
+  snapshot row, pointer and payload byte-identical; a re-review that
+  names B's snapshot is the typed `409` stale refusal, and the real
+  re-review of A's snapshot re-freezes on the new base revision with
+  the new pointer while the old snapshot row stays byte-identical and
+  the new review retains the same field facts (equal `facts_digest`,
+  distinct `snapshot_digest`). The current-pointer read follows the
+  new pointer, the named read of the older snapshot serves its exact
+  original document, and cross-workspace or unknown named lookups
+  take the uniform `404`. A real discard settles the COW state
+  (terminal cleanup leaves the single base row) while both retained
+  rows survive, and the named older-snapshot read stays `200` after
+  the discard because the read is not gated on workspace status. The
+  same case pins the uniform denial matrix (unknown workspace,
+  stranger human session, wrong-site binding, fresh workspace without
+  a review, crafted `?snapshot_id=not-a-uuid` as the framework `422`),
+  the exact review-fingerprint invariance across repeated reads, and
+  the `405` for the non-GET methods exercised — POST, PATCH and
+  DELETE — on the new path.
+- Pre-feature, captured empty, explicit empty: a real freeze of a
+  workspace with no covered collection-view operations captures the
+  explicitly empty set (`captured`, `fact_count 0`, the exact
+  canonical bytes of `[]`); the same review with no retention row —
+  the shape of a pre-feature snapshot — answers HTTP `200` with
+  `status: unavailable` and `reason: pre_feature_snapshot` while
+  the old review document stays readable; and a real Agent HTTP
+  view create whose explicit projection is the exact empty array
+  stores the fact row with
+  `projection_fields == []`, so its freeze retains a served record
+  whose `projection_fields` is the exact empty array (distinct from
+  both of the other two states, and from an uncovered operation,
+  which stores no record at all).
+- Binding refusals leave no partial state: after a real one-record
+  freeze, making the stored companion identity disagree with the
+  fact's principal (a different identity's corruption would not
+  touch the selected record's binding) refuses the trusted capture
+  (`COLLECTION_PROJECTION_RETENTION_BINDING_MISMATCH`, P0001) with
+  the existing retention row untouched, and the authorized read's
+  identity re-check serves the uniform `404` until the exact stored
+  identity is restored (the read then serves the byte-equal
+  document); moving the fact row's workspace binding away from the
+  reviewed workspace is refused the same way, so a known
+  inconsistent candidate for a reviewed operation is rejected and
+  never silently omitted.
+- Exact canonical byte measurement: two further genuine Agent HTTP
+  collection-view creates join the fixture's covered operation, so
+  the real freeze retains three real records; the stored
+  `facts_bytes` equals the exact pre-assembly total re-measured by
+  the owner over the 084_001 migration's OWN shared record
+  projection (imported, never re-typed — the two brackets, one
+  comma per adjacent pair, each record's own 070 canonical
+  serialization: the post-assembly equality the definer enforces),
+  the served array is in the deterministic native UUID order of the
+  reviewed operations, and the served count, bytes and digest are
+  the stored verified values. The production pre-aggregation
+  ceilings (256 exact candidates, the 083 per-record limits, the
+  1 MiB envelope) are the reviewed migration statements.
+- Atomic rollback after manifest staging: a fixture-only armed fault
+  (fixture-owned table, function and AFTER INSERT trigger, restored
+  on every exit) fires inside the freeze transaction after the
+  retention staging, so the whole locked transaction rolls back —
+  no snapshot, no manifest, no retention row, no pointer, the
+  workspace FREEZING and the 083/16 fact row byte-identical — and
+  the supported retry path completes with exactly one correctly
+  bound retained record.
+- Authority and conditional downgrade: privilege introspection
+  establishes the retention table is owner-only (no runtime role
+  holds any table privilege), the capture definer is worker-only
+  and the read definer is control-only; the two cross-denials hold
+  at the real provisioned logins (the `slaif_control` login refused
+  the capture definer, the `slaif_review_worker` login refused the
+  read definer). The operator
+  downgrade refuses first at the existing 081 ratchet (the retained
+  heading facts stay the earliest guard, head unchanged); the direct
+  one-step downgrade to 083_001 with retention rows present raises
+  the 084 ratchet (`COLLECTION_PROJECTION_RETENTION_DOWNGRADE_UNSUPPORTED`,
+  P0001) before any effect, leaving the head, the row (byte-equal)
+  and the read surface exactly as found; with an EMPTY retention
+  table the same direct downgrade safely drops only the new
+  artifacts (read definer, capture definer, table) and the re-upgrade
+  restores the surface and the exact grants.
+
+`tests/e2e/review-surface.spec.ts` adds the
+`review-surface-retained-collection-projection-inputs` case through
+the public NGINX edge on the existing `review-surface` Playwright
+project (the 19-project matrix is unchanged): a genuine Agent HTTP
+content-model type with one non-localized and one localized field, a
+genuine Agent collection-view create with the explicit two-field
+projection (the 083/16 fact row is the psql oracle), a real human
+freeze, the retention psql oracle (exactly one record, the 64-hex
+digest), the current-pointer and exact named-snapshot reads asserted
+field-for-field against the served document, a second workspace
+frozen without a covered create serving the captured empty array,
+the cross-workspace and unknown named refusals, the uniform denial
+matrix (unknown workspace, nonmember, parity site, fresh workspace)
+and the `422` crafted id, plus the side-effect fingerprint and the
+`405` loop over POST, PATCH and DELETE.
+
+The module runs unfiltered as the eleventh exact module path of the
+trusted mutation-completion (TC) command in the existing PostgreSQL
+14..18 Group B children, with no `-k` selection.

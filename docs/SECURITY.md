@@ -754,3 +754,116 @@ emptiness test and the drop so a concurrent insertion cannot land
 between them; the bootstrap operator path carries the matching
 conditional preflight after the existing 081 guard, so the
 existing refusal ordering and messages are unchanged.
+
+The retained collection projection inputs (revision `084_001`,
+increment 083/17) bind the 083/16 field input records to the
+immutable review. Inside the real review worker's existing locked
+freeze transaction — after the snapshot and the companion operation
+manifest are staged, so the retention commit and the review commit
+are one atomic unit — the trusted capture definer selects ONLY the
+`collection-view-field-input/v1` rows whose operation id is a member
+of the exact reviewed operation set stored in the companion
+manifest, and the retention binding re-checks each selected
+candidate against three trusted sources: the fact row's own site and
+workspace against the retention binding; the ACTUAL completed 078
+journal row of that operation (family `agent`, the reviewed site and
+workspace, resource type `collection_view`, resource the created
+view, disposition `completed`); and the matching nine-key manifest
+completion identity (operation, family, principal type, resource
+type and view, with the identity's principal id the journal row's
+capability principal — the actual capability principal). The
+nine-key identity was already verified field-for-field against the
+journal by the trusted 079 manifest admission, including its
+request identity and request digest keys, which the 084 re-check
+does not repeat; site and workspace are bound at the manifest and
+journal level, not identity keys. A known inconsistent candidate
+for a reviewed operation refuses the whole freeze
+(`COLLECTION_PROJECTION_RETENTION_BINDING_MISMATCH`, P0001);
+it is never silently omitted, and no fact from another snapshot, the
+current field state, or any operation outside the reviewed set can
+enter the retained array. The stored record keeps the exact captured
+field records, their order, versions and localized values; the
+principal is the reviewed completed identity, not a re-derivation.
+
+The retained set is bounded before aggregation on the shared record
+projection: at most 256 exact candidates; per record, the existing
+083 limits (at most 16 members, at most 8192 PostgreSQL JSONB text
+octets in `projection_fields::text`); and the whole ordered
+envelope at most 1048576 exact canonical UTF-8 bytes. The byte
+total is measured in the first statement of the shared projection
+(the exact 070 canonical array encoding: the two brackets, one
+comma per adjacent pair, each record's canonical serialization) and
+the freeze refuses
+under the stable over-budget code before the array is ever built;
+the aggregation then re-uses the identical projection and the
+definitive post-assembly measurement must equal the pre-assembly
+total exactly. The served document carries the deterministic record
+order, the stored count, byte count and the 070 canonical digest,
+and the read re-derives the byte count and digest ONCE from the
+stored array and refuses the document on any divergence — the exact
+read-back validation, with the companion `snapshot_digest`
+re-checked against the resolved snapshot row.
+
+The authorized read is the one narrow Control GET on the existing
+workspace review boundary (the same human membership gate as the
+review document and the retained heading effects read): the default
+follows the trusted current review pointer, and an optional named
+snapshot binds that exact snapshot through its own stored
+site/workspace association, so a retained review can be reopened
+independently of the pointer. The read distinguishes only three
+served states, each HTTP `200`: a valid pre-feature review (a
+COMPLETE snapshot whose site, workspace and snapshot binding are
+intact but that has no retention row) is `status: unavailable` with
+`reason: pre_feature_snapshot`; a review with no captured operations
+is `captured` with the exact empty array; and a captured operation
+whose explicit projection was empty is a served record with the
+exact empty `projection_fields`. An uncovered or historical
+operation never implies that no field was used. Every other gate
+failure takes the existing uniform `404` with no oracle — an
+unknown workspace, an authenticated stranger, a wrong-site or
+cross-workspace binding, a missing current pointer, an unknown or
+incomplete named snapshot, and a corrupted or diverged retention,
+snapshot or manifest binding. An unauthenticated request is refused
+by the framework session gate (`401`) before the read; a malformed
+named snapshot UUID is rejected by framework validation with `422`;
+a non-GET method takes the routing `405`. The feature records and
+exposes no request keys, credentials or raw queries — only the
+bounded field records and their digests.
+
+The grant surface adds no role access. The retention table
+`control.collection_projection_review_retention` is owner-only: no
+PUBLIC or role grants, and no runtime role holds any table
+privilege (SELECT, INSERT or UPDATE). The capture definer
+`control.slaif_review_retain_collection_projection_inputs` has
+EXECUTE for `slaif_review_worker` only (the existing review-worker
+authority, inside its existing locked freeze transaction); the read
+definer
+`control.slaif_review_collection_projection_inputs_read` has EXECUTE
+for `slaif_control` only, behind the existing human membership
+gate. Neither runtime role receives the other definer: that
+cross-denial is proven at the real provisioned logins, the
+`slaif_control` login calling the capture definer and the
+`slaif_review_worker` login calling the read definer, each refused
+by the server. The remaining ordinary runtime roles (editor, agent,
+reviewer, public and preview readers, scheduler, media and GC)
+receive neither definer and no table access, established by
+privilege introspection over the provisioned role set; the owner is
+the implicit table and function owner, not an ordinary runtime
+role, and holds no runtime grant.
+
+Downgrade protects the retained history: with retention rows
+present the direct one-step downgrade to 083_001 refuses before any
+effect (`COLLECTION_PROJECTION_RETENTION_DOWNGRADE_UNSUPPORTED`,
+P0001), holding an ACCESS EXCLUSIVE lock on the retention table
+across the emptiness test and the drop so a concurrent insertion
+cannot land between them; with an EMPTY table it drops only the new
+artifacts (read definer, capture definer, table) and the re-upgrade
+restores the surface and the exact grants. The bootstrap operator
+path carries the matching conditional preflight, but it stays
+BEHIND the existing 081 retained-heading guard, so the established
+refusal ordering and messages are unchanged and no earlier
+migration, grant boundary, accepted/reviewed history, approval or
+re-review semantics are touched. This increment performs no field
+producer origin attribution, captures no other query inputs and no
+other Agent or Editor producers, changes no acceptance, and exposes
+no new HTTP surface beyond the one authorized read.
