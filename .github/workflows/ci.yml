@@ -314,6 +314,7 @@ jobs:
           services/backend/tests/integration/test_reviewed_operation_binding_authority.py
           services/backend/tests/integration/test_heading_row_effects.py
           services/backend/tests/integration/test_retained_heading_review_facts.py
+          services/backend/tests/integration/test_collection_view_field_input.py
 
   foundation-postgresql:
     # D1 fail-closed required gate: the five exact required names

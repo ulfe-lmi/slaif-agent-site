@@ -1119,3 +1119,72 @@ and the REST comparator return `429`. A disposable official-client
 interchange smoke (`mcp==2.3.0` in an isolated venv, the credential only
 in that process environment) verifies discovery, `tools/list`, and
 `site.describe` against the owned deployment.
+
+## Collection projection field inputs (083/16)
+
+The collection projection field inputs increment (083/16, revision
+`083_001`) records the bounded field inputs used by the Agent
+collection projection validation. The focused
+`test_collection_view_field_input.py` module adds four real native
+tests on the disposable cluster:
+
+- Exact capture (item 2): real Agent HTTP creates in two workspaces
+  with equal field-definition version counters but opposite
+  effective `localized` values store exactly one
+  `collection-view-field-input/v1` record per covered operation,
+  bound to the exact operation, site, workspace, content type and
+  created view; `projection_fields` is the exact set of field
+  records the deciding validation used (field id, key, definition
+  version and the validator-relevant `localized` fact), including
+  the localized-skip decision rows, and the two workspaces' stored
+  records prove the equal-counter divergence field-for-field from
+  independent public re-reads. The surrounding real HTTP behavior is
+  pinned in the same test: field PATCHes commit no record; an
+  explicit empty projection (`{"fields": []}`) stores the exact
+  empty array; a bare projection without a `fields` key stores no
+  record; a domain-rejected unknown field answers 422 with no
+  view, record or completion; a capability lacking
+  `collection-view:create` answers 403 with no view, record or
+  completion; and a real view UPDATE goes through the update (not
+  create) definer without adding or altering a record. An
+  idempotent replay of the successful create under the same
+  idempotency key returns the stored 201 with the original view and
+  operation IDs and leaves the exact record and count unchanged, so
+  the status alone never confuses a replay with a new write.
+- Authority: every runtime principal (control, editor, agent,
+  reviewer, review worker, public and preview readers, scheduler,
+  media) is denied SELECT and INSERT on the facts table at its real
+  provisioned login, and neither the private validator variant nor
+  the deferred check function carries any role EXECUTE; only the
+  owner holds table access.
+- Late rollback: a fixture-only armed fault (restored on every
+  exit) fires after the 078 completion journal row is staged but
+  before the mutation transaction commits, so the whole
+  transaction rolls back: the 503 response leaves no view, no
+  record and no completion (the seeded view remains), and the
+  exact-once retry under the same key succeeds with 201 and records
+  exactly once.
+- Terminal cleanup: the covered operation's record is read
+  field-for-field before a real freeze + real human accept through
+  the real review worker (freeze-ready workspaces seeded with the
+  trusted 076 version pin), then the terminal COW cleanup runs;
+  after the publication the workspace is ACCEPTED, the view is
+  canonical, and the facts table still holds exactly that record,
+  byte-for-byte.
+- Safe conditional downgrade: with an EMPTY facts table the direct
+  one-step downgrade to 082_001 restores the legacy 048 create body
+  (byte-identical apart from the preserved declared result type)
+  with its exact grant surface and drops the trigger, check
+  function, private validator and table; the restored legacy
+  definer serves a real Agent create without the facts table; a
+  re-upgrade restores the capture surface; and once genuine
+  records exist the operator downgrade refuses first at the
+  existing 081 ratchet and the direct one-step downgrade raises
+  the 083 ratchet
+  (`COLLECTION_VIEW_FIELD_INPUT_DOWNGRADE_UNSUPPORTED`, P0001)
+  before any effect, leaving the head and every record exactly as
+  found.
+
+The module runs unfiltered as the tenth exact module path of the
+trusted mutation-completion (TC) command in the existing PostgreSQL
+14..18 Group B children, with no `-k` selection.
