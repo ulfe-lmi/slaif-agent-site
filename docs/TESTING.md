@@ -1339,9 +1339,9 @@ native tests on the disposable cluster:
   recording no duplicate fact and no version bump. A stale
   `expected_definition_version` write is the prior 047 refusal (422
   validation) and leaves no fact and no counter movement. The
-  canonical base rows and the sibling workspace overlay are asserted
-  unchanged through the public reads, and no open reservation
-  remains.
+  canonical base rows are asserted unchanged through owner-side
+  fixture queries, the sibling workspace overlay through the real
+  Agent HTTP public reads, and no open reservation remains.
 - The late fault: a fixture-owned AFTER INSERT trigger on
   `audit.mutation_completion` (workspace A scoped, dropped in
   finally) faults the real mutation path after both row writes and

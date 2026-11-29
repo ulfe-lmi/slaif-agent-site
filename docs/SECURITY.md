@@ -917,10 +917,15 @@ and for EXECUTE of the completion check function. The reinstalled
 writer definer keeps exactly the existing grant surface: EXECUTE for
 `slaif_agent_runtime` only, plus the owner's implicit privilege;
 every other role and PUBLIC is denied. The completion check function
-and its trigger are owner-only with no role EXECUTE. This increment
-changes no HTTP surface, no authorization, no quota, no lock and no
-version precondition; the writer's return signature, allowed writes,
-completion, idempotency and error codes are preserved.
+and its trigger are owner-only with no role EXECUTE. This increment changes no HTTP surface, no authorization, no quota
+and no version precondition, and preserves every existing workspace
+and model lock of the writer.  The only lock addition is the reuse of
+the established journal operation-ID advisory lock (the same
+`pg_advisory_xact_lock(hashtextextended(operation_id, 280))` key as
+the 078 trusted completion path) immediately before fact staging, in
+the same form as the 083/16 capture; the writer's return signature,
+allowed writes, completion, idempotency and error codes are
+preserved.
 
 Downgrade is a safe conditional rollback in the same form as 083/16:
 with any fact row present it refuses before any effect
