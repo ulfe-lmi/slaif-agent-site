@@ -1870,18 +1870,33 @@ test("review-surface-retained-collection-projection-inputs", async ({ page }) =>
   const [factOp, factFieldCount] = factRow.split("|") as [string, string];
   expect(factOp).toMatch(UUID_RE);
   expect(Number(factFieldCount)).toBe(2);
-  // Order-insensitive containment probe on the two field decisions.
-  expect(
+  // Order-insensitive comparison of the two stored field decisions:
+  // read projection_fields as one JSON value and compare the parsed
+  // rows in the test (interpolating a value inside the SQL string
+  // literal would break the JSON literal, so no value is embedded
+  // in a JSON literal here).
+  const storedFields = JSON.parse(
     psql(
       project,
-      `SELECT (projection_fields @>
-               '[{"field_id": '${bodyFieldId}', "field_key": "body-text", "localized": false}]'::jsonb) || '|' ||
-             (projection_fields @>
-               '[{"field_id": '${localFieldId}', "field_key": "headline-local", "localized": true}]'::jsonb)
-       FROM audit.collection_view_field_input
-      WHERE workspace_id = '${wsA}'`,
+      `SELECT projection_fields FROM audit.collection_view_field_input
+        WHERE workspace_id = '${wsA}'`,
     ),
-  ).toBe("t|t");
+  ) as Array<{
+    field_id: string;
+    field_key: string;
+    localized: boolean;
+  }>;
+  expect(storedFields).toHaveLength(2);
+  expect(storedFields.map((item) => [item.field_key, item.localized]).sort()).toEqual([
+    ["body-text", false],
+    ["headline-local", true],
+  ]);
+  expect(storedFields.find((item) => item.field_key === "body-text")?.field_id).toBe(
+    bodyFieldId,
+  );
+  expect(
+    storedFields.find((item) => item.field_key === "headline-local")?.field_id,
+  ).toBe(localFieldId);
 
   // --------------------------------------------- human freeze (via the
   // established real enqueue + real worker drain helpers).
