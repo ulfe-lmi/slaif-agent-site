@@ -107,6 +107,7 @@ HUMAN_AGENT_WORKSPACE_HEADING_EFFECTS_READ_SQL = (
 HUMAN_AGENT_WORKSPACE_COLLECTION_PROJECTION_INPUTS_READ_SQL = (
     "SELECT * FROM control.slaif_review_collection_projection_inputs_read($1,$2,$3,$4)"
 )
+HUMAN_AGENT_WORKSPACE_FIELD_DEFINITION_PATCH_EFFECTS_READ_SQL = "SELECT * FROM control.slaif_review_field_definition_patch_effects_read($1,$2,$3,$4)"
 HUMAN_AGENT_WORKSPACE_LIST_SQL = (
     "SELECT * FROM control.slaif_human_agent_workspace_list($1,$2)"
 )
@@ -695,6 +696,43 @@ class ControlDatabase:
         """
         rows = await self._human_agent_call(
             HUMAN_AGENT_WORKSPACE_COLLECTION_PROJECTION_INPUTS_READ_SQL,
+            *arguments,
+        )
+        if not rows:
+            return None
+        document = rows[0][0]
+        if isinstance(document, (str, bytes)):
+            document = cast("dict[str, Any]", json.loads(document))
+        else:
+            document = cast("dict[str, Any]", document)
+        return document
+
+    async def human_agent_workspace_review_field_definition_patch_effects_read(
+        self, *arguments: Any
+    ) -> dict[str, Any] | None:
+        """One narrow retained field definition patch effects document
+        (083/19).
+
+        Same uniform gate behavior as the review read model, the
+        retained heading effects read and the retained collection
+        projection inputs read: every gate failure is the stable
+        ``REVIEW_READ_UNAVAILABLE`` class the HTTP layer maps to the
+        same uniform 404 (no oracle).  A pre-feature snapshot
+        answers ``status: unavailable``; a review with no reviewed
+        field-definition PATCHes answers ``status: captured`` with
+        an empty facts array.
+
+        ``arguments`` are (workspace_id, site_id, snapshot_id,
+        user_account_id); a NULL snapshot_id follows the current
+        trusted pointer, a named snapshot_id binds that exact
+        snapshot (its site/workspace association is checked against
+        the snapshot row itself).  The JSON wrapper is the definer's
+        single jsonb return value, parsed exactly like the other
+        retained review documents (status, schema_version, snapshot
+        binding, digest fields, and the retained facts array).
+        """
+        rows = await self._human_agent_call(
+            HUMAN_AGENT_WORKSPACE_FIELD_DEFINITION_PATCH_EFFECTS_READ_SQL,
             *arguments,
         )
         if not rows:

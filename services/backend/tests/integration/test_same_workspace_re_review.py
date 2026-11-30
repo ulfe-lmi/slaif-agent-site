@@ -34,6 +34,7 @@ import httpx
 import pytest
 from conftest import AgentSiteDatabase
 from pre084_companion_arrangement import arrange_pre084_companion_shape
+from pre086_retention_arrangement import arrange_pre086_retention_shape
 from pydantic import SecretStr
 from slaif_agent_site.agent_api.app import create_app as create_agent_app
 from slaif_agent_site.agent_api.config import (
@@ -1268,10 +1269,10 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
     """The guarded downgrade: atomic refusal, state left exactly as
     found, for both the in-flight and the retained-multi-snapshot
     shapes (direct Alembic; the operator path refuses no later).
-    Test-only setup: the real freezes' provably-empty 084 companion
-    rows are asserted and removed before each attempt so the
-    historical 082 -> 081 path is the one exercised; the real review
-    snapshots and operation manifests are preserved."""
+    Test-only setup: the real freezes' provably-empty 086 and 084
+    companion rows are asserted and removed before each attempt so
+    the historical 082 -> 081 path is the one exercised; the real
+    review snapshots and operation manifests are preserved."""
 
     database = agent_site_database
     media_root = tmp_path / "media"
@@ -1294,7 +1295,7 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
             before = await owner.fetchrow(
                 "SELECT version_num FROM control.alembic_version"
             )
-            assert str(before["version_num"]) == "085_001"
+            assert str(before["version_num"]) == "086_001"
             snapshot_bytes = await owner.fetch(
                 "SELECT id, digest, payload FROM control.review_snapshot"
                 " WHERE workspace_id = $1 ORDER BY id",
@@ -1303,17 +1304,22 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
         assert len(snapshot_bytes) == 1  # in-flight: only the A snapshot
 
         # Test-only arrangement of the historical fixture shape: the
-        # 082 downgrade under test predates 084_001's retention
-        # capture, and that downgrade guard refuses on ANY retained
-        # row.  The real freezes above captured exactly the two
-        # companion rows for these snapshots with no covered
-        # collection projection operation, so the helper asserts
-        # their exact captured-empty shape and removes only those
-        # provably-empty companion rows.  The real review snapshots
-        # and operation manifests are preserved untouched, and the
-        # production retention guard is unchanged.  The fixture
-        # performs no field-definition write, so the 085 facts table
-        # is empty and its downgrade step passes through the chain.
+        # 082 downgrade under test predates the 086/084 retention
+        # captures, and their downgrade guards each refuse on ANY
+        # retained row.  The real freezes above captured exactly the
+        # two companion rows for these snapshots with no covered
+        # operation, so each helper asserts their exact captured-
+        # empty shape and removes only those provably-empty rows.
+        # The real review snapshots and operation manifests are
+        # preserved untouched, and the production retention guards
+        # are unchanged.  The fixture performs no field-definition
+        # write, so the 085 facts table is empty and its downgrade
+        # step passes through the chain.
+        await arrange_pre086_retention_shape(
+            owner_dsn,
+            expected_database=database.name,
+            snapshot_ids=[facts["snap_w_id"], facts["snap_x_id"]],
+        )
         await arrange_pre084_companion_shape(
             owner_dsn,
             expected_database=database.name,
@@ -1357,6 +1363,11 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
         # (same test-only setup; real snapshot and manifest kept).
         late_pointer = (await _workspace_state(database, w_ws))[1]
         assert late_pointer is not None
+        await arrange_pre086_retention_shape(
+            owner_dsn,
+            expected_database=database.name,
+            snapshot_ids=[late_pointer],
+        )
         await arrange_pre084_companion_shape(
             owner_dsn,
             expected_database=database.name,
@@ -1382,7 +1393,7 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
             after = await owner.fetchrow(
                 "SELECT version_num FROM control.alembic_version"
             )
-            assert str(after["version_num"]) == "085_001"
+            assert str(after["version_num"]) == "086_001"
             snapshot_bytes_after = await owner.fetch(
                 "SELECT id, digest, payload FROM control.review_snapshot"
                 " WHERE workspace_id = $1 ORDER BY id",
@@ -1417,7 +1428,7 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
             after_op = await owner.fetchrow(
                 "SELECT version_num FROM control.alembic_version"
             )
-            assert str(after_op["version_num"]) == "085_001"
+            assert str(after_op["version_num"]) == "086_001"
     finally:
         await boundary.stop()
         await pool.close()
@@ -1430,9 +1441,10 @@ async def test_re_review_downgrade_safe_rollback_single_snapshot(
     """The compatible rollback: single-snapshot state restores the
     exact 071/070 bodies (function-only), and the 081 ratchet remains
     the next line of defense.  Test-only setup: the real freeze's
-    provably-empty 084 companion row is asserted and removed first
-    so the historical 082 -> 081 path is the one exercised; the real
-    review snapshot and operation manifest are preserved."""
+    provably-empty 086 and 084 companion rows are asserted and
+    removed first so the historical 082 -> 081 path is the one
+    exercised; the real review snapshot and operation manifest are
+    preserved."""
 
     database = agent_site_database
     ids = await _seed_site(database, media_root=None, with_ops=False)
@@ -1470,17 +1482,22 @@ async def test_re_review_downgrade_safe_rollback_single_snapshot(
             assert len(snapshot_bytes) == 1
 
         # Test-only arrangement of the historical fixture shape: the
-        # 082 downgrade under test predates 084_001's retention
-        # capture, and that downgrade guard refuses on ANY retained
-        # row.  The real freeze above captured exactly the one
-        # companion row for this snapshot with no covered collection
-        # projection operation, so the helper asserts its exact
-        # captured-empty shape and removes only that provably-empty
-        # companion row.  The real review snapshot and operation
-        # manifest are preserved untouched, and the production
-        # retention guard is unchanged.  The fixture performs no
-        # field-definition write, so the 085 facts table is empty
-        # and its downgrade step passes through the chain.
+        # 082 downgrade under test predates the 086/084 retention
+        # captures, and their downgrade guards each refuse on ANY
+        # retained row.  The real freeze above captured exactly the
+        # one companion row for this snapshot with no covered
+        # operation, so each helper asserts its exact captured-empty
+        # shape and removes only that provably-empty row.  The real
+        # review snapshot and operation manifest are preserved
+        # untouched, and the production retention guards are
+        # unchanged.  The fixture performs no field-definition
+        # write, so the 085 facts table is empty and its downgrade
+        # step passes through the chain.
+        await arrange_pre086_retention_shape(
+            owner_dsn,
+            expected_database=database.name,
+            snapshot_ids=[pointer],
+        )
         await arrange_pre084_companion_shape(
             owner_dsn,
             expected_database=database.name,

@@ -57,8 +57,8 @@ class FakeConnection:
         login: str = "slaif_control_login",
         roles: tuple[str, ...] = ("slaif_control",),
         readiness_row: tuple[object, ...] | None = (
-            "085_001",
-            "085_001",
+            "086_001",
+            "086_001",
             "EMPTY_SAFE",
             True,
             "agent-cow-postgresql",
@@ -351,15 +351,15 @@ async def test_new_connection_identity_and_exact_role_are_fail_closed(
             ControlDatabaseReason.MIGRATION_MISMATCH,
         ),
         (
-            ("085_001", "085_001", "PENDING", False, "agent-cow-postgresql", "0.2.1"),
+            ("086_001", "086_001", "PENDING", False, "agent-cow-postgresql", "0.2.1"),
             ControlDatabaseReason.UNSAFE_MARKER,
         ),
         (
-            ("085_001", "085_001", "EMPTY_SAFE", True, "other", "0.2.1"),
+            ("086_001", "086_001", "EMPTY_SAFE", True, "other", "0.2.1"),
             ControlDatabaseReason.FOUNDATION_MISMATCH,
         ),
         (
-            ("085_001", "085_001", "HARDENED", True, "agent-cow-postgresql", "0.1.0"),
+            ("086_001", "086_001", "HARDENED", True, "agent-cow-postgresql", "0.1.0"),
             ControlDatabaseReason.FOUNDATION_MISMATCH,
         ),
     ),
@@ -443,6 +443,7 @@ def test_adapter_exposes_no_native_pool_or_sql_locator() -> None:
         "human_agent_workspace_manifest_read",
         "human_agent_workspace_review_heading_effects_read",
         "human_agent_workspace_review_collection_projection_inputs_read",
+        "human_agent_workspace_review_field_definition_patch_effects_read",
         "human_agent_workspace_create_idempotent",
         "human_agent_capability_create_idempotent",
         "setup_status",

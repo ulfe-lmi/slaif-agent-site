@@ -938,3 +938,95 @@ trigger, the check function and the table, and the re-upgrade
 restores the capture surface. The bootstrap operator path carries the
 matching conditional preflight immediately after the existing 084
 retention guard, so the established refusal ordering is unchanged.
+
+The retained field definition patch effects (revision `086_001`,
+increment 083/19) bind the 085_001 field-definition PATCH row
+effects of the exact reviewed operation set to the immutable review
+created by the real freeze worker. The capture
+(`control.slaif_review_retain_field_definition_patch_effects`) runs
+inside the one locked freeze transaction, after the snapshot,
+companion and REVIEW transition and the 081/084 companion captures,
+so a refusal rolls back the whole freeze (no partial review state;
+the workspace stays FREEZING and the earlier committed mutation
+facts are untouched).
+
+The capture selects the ACTUAL 085_001 fact rows by the exact
+reviewed operation set alone (the companion's stored operation
+ids) - deliberately with NO site or workspace pre-filter - and
+refuses a known inconsistent candidate (`FIELD_DEFINITION_RETENTION_BINDING_MISMATCH`,
+P0001) instead of silently omitting it: every selected fact must
+carry its own site/workspace equal to the reviewed binding AND the
+trusted binding of its operation cross-checked against BOTH trusted
+sources, the actual completed 078 journal row (family `agent`, the
+reviewed site and workspace, the fact's capability, resource type
+`field_definition`, resource the updated field, disposition
+`completed`) and the companion's completion identity of that exact
+operation agreeing with the journal field-for-field (operation,
+family, principal type `capability`, principal the journal's
+capability, resource type, updated field). A reviewed operation
+with no fact row is still a reviewed operation; it simply
+contributes no retained fact, and a historical or uncovered edit is
+possible. The retained record preserves the four recorded
+write-time images exactly, plus the operation, field/type identity
+and the journal-verified principal.
+
+Budgets are enforced before measurement, materialization or
+aggregation: at most 256 retained records (the EXACT candidate rows
+selected by the reviewed set, counted before anything else, so
+excluded historical operations never consume the budget) and the
+exact canonical UTF-8 byte size of the selected record array
+enforced as the first byte gate in its own statement - the record
+shape is written once as a migration-local SQL constant consumed by
+both the byte-total statement and the aggregation statement, so the
+two measures cannot drift. The assembled envelope is at most
+1048576 exact canonical bytes with the same cheap conservative
+lower-bound pre-check the 079, 081 and 084 companions use, and a
+single canonical serialization pass: the assembled array's
+canonical text is computed once, reused for the byte length and the
+SHA-256 digest, and the one digest serves both the stored row and
+the RETURN; the post-assembly byte count must equal the
+pre-assembly total exactly (a divergence refuses under the same
+stable `FIELD_DEFINITION_RETENTION_OVER_BUDGET`, P0001 code).
+
+The read (`control.slaif_review_field_definition_patch_effects_read`)
+is STABLE, owner-only SECURITY DEFINER with EXECUTE for
+`slaif_control` only, called behind the same human membership gate
+as the other authorized review reads. Current membership (or
+platform administration) is re-checked; the resolved snapshot's own
+site and workspace are bound to the authorized site and workspace;
+an absent named snapshot follows the trusted pointer while a named
+snapshot binds exactly; the served row is bound to its exact
+companion (manifest digest, site, workspace) and every served
+record is re-checked at read time against the companion's
+completion identities. A pre-feature snapshot (no retention row) is
+`status: unavailable` with reason `pre_feature_snapshot`; a
+genuinely captured empty set is `status: captured` with an empty
+facts array; only gate failures take the uniform 404 behavior. The
+stored count, byte count and digest are re-derived once from the
+bounded stored facts and compared to the stored values (a
+divergence is a uniform refusal, never served). The HTTP route is
+the one new GET read with no new permission, quota or CSRF surface
+change beyond the established read policy entry.
+
+The new `control.field_definition_review_retention` table receives
+no grants at all: no PUBLIC and no privilege of any kind for any of
+the ten non-owner roles; the worker inserts through its one definer
+(EXECUTE for `slaif_review_worker` only) and the human read goes
+through its own (EXECUTE for `slaif_control` only); the owner is
+the table and both function owners. The retained document is narrow
+(binding, digests, facts) and is never echoed into error
+responses.
+
+Downgrade is a safe conditional rollback in the 083_001/084_001
+form: under an ACCESS EXCLUSIVE retention-table lock held across
+the emptiness test and the drop, any retained row refuses before
+any effect (`FIELD_DEFINITION_RETENTION_DOWNGRADE_UNSUPPORTED`,
+P0001); only an EMPTY table rolls back, dropping exactly the read
+definer, the capture definer and the table, and no canonical,
+pending, audit, snapshot, heading or collection retention state is
+touched on either path. The bootstrap operator path carries the
+matching conditional preflight immediately after the existing 085
+field-definition facts guard (the operator stays behind the 081
+retained-heading ratchet first), so the established refusal
+ordering is unchanged and this revision adds no new grant surface
+beyond the two narrow definers and no foundation change.

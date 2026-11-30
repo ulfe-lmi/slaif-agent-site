@@ -167,6 +167,7 @@ async def test_each_app_has_only_typed_health_routes(
             "/api/control/v1/sites/{site_id}/workspaces/{workspace_id}/review/",
             "/api/control/v1/sites/{site_id}/workspaces/{workspace_id}/review/heading-effects/",
             "/api/control/v1/sites/{site_id}/workspaces/{workspace_id}/review/collection-projection-inputs/",
+            "/api/control/v1/sites/{site_id}/workspaces/{workspace_id}/review/field-definition-patch-effects/",
         }
     if process is ProcessKind.EDITOR_API:
         expected_routes |= {

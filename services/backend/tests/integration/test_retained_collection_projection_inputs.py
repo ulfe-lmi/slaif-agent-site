@@ -33,6 +33,7 @@ from pre085_field_effect_arrangement import (
     FieldEffectExpectation,
     arrange_pre085_field_effect_shape,
 )
+from pre086_retention_arrangement import arrange_pre086_retention_shape
 from slaif_agent_site.agent_api.app import create_app as create_agent_app
 from slaif_agent_site.bootstrap.service import (
     BootstrapStateError,
@@ -1365,7 +1366,7 @@ async def test_retention_authority_boundaries_and_downgrade(
             head = await owner.fetchval(
                 "SELECT version_num::text FROM control.alembic_version"
             )
-        assert head == "085_001"
+        assert head == "086_001"
         _status_a, pointer_a = await _workspace_state(database, facts.workspace_a_id)
         assert _status_a == "REVIEW"
         assert pointer_a is not None
@@ -1452,16 +1453,45 @@ async def test_retention_authority_boundaries_and_downgrade(
             head = await owner.fetchval(
                 "SELECT version_num::text FROM control.alembic_version"
             )
-        assert head == "085_001"
+        assert head == "086_001"
 
         # Test-only arrangement of the historical fixture shape: the
-        # 083_001 ratchet under test predates 085_001's capture, and
-        # that downgrade guard refuses on ANY recorded fact.  The real
-        # field PATCHes above recorded exactly the two decisive facts,
-        # so the helper asserts their exact recorded shape and removes
-        # only those provably-recorded rows; the 085 step then passes
-        # through the chain.  The 083_001 facts and the 084 retention
-        # row are preserved untouched.
+        # 083_001 ratchet under test predates the 086/085 retention and
+        # capture surfaces, and their downgrade guards each refuse on
+        # ANY retained/recorded row.  The real freeze above retained
+        # exactly the genuine 085 fact of workspace A's reviewed field
+        # PATCH (workspace B's sibling fact is never selected), and
+        # the real field PATCHes recorded exactly the two decisive
+        # facts, so each helper asserts the exact recorded shape and
+        # removes only those provably-recorded rows; the 086 and 085
+        # steps then pass through the chain to the 084 step under
+        # test.  The 083_001 facts and the 084 retention row are
+        # preserved untouched.
+        await arrange_pre086_retention_shape(
+            database.settings.resolved_owner_dsn(),
+            expected_database=database.name,
+            snapshot_ids=[pointer_a],
+            expected_facts={
+                pointer_a: [
+                    {
+                        "operation_id": str(facts.patch_a_operation_id),
+                        "family": "agent",
+                        "principal_type": "capability",
+                        "principal_id": str(facts.capability_a_id),
+                        "type_id": str(facts.type_id),
+                        "field_id": str(facts.counter_field_id),
+                        "localized_before": facts.counter_base_localized,
+                        "definition_version_before": (
+                            facts.counter_base_definition_version
+                        ),
+                        "localized_after": facts.patch_a_localized_observed,
+                        "definition_version_after": (
+                            facts.patch_a_definition_version_observed
+                        ),
+                    }
+                ],
+            },
+        )
         await arrange_pre085_field_effect_shape(
             database.settings.resolved_owner_dsn(),
             expected_database=database.name,
@@ -1521,7 +1551,7 @@ async def test_retention_authority_boundaries_and_downgrade(
                 capture_sig,
                 read_sig,
             )
-        assert head == "085_001"
+        assert head == "086_001"
         assert int(intact) == 1
         assert surface is True
         assert (

@@ -664,7 +664,7 @@ async def test_083_18a_downgrade_empty_restores_exact_legacy_writer(
     """An EMPTY facts table rolls back the exact prior writer and grants."""
 
     database = agent_site_database
-    # Real migrations to the 085_001 head (fresh fixture is unmigrated).
+    # Real migrations to the 086_001 head (fresh fixture is unmigrated).
     await upgrade(database.settings)
     await reconcile(database.settings)
     async with _owner(database) as owner:
@@ -672,14 +672,15 @@ async def test_083_18a_downgrade_empty_restores_exact_legacy_writer(
             "SELECT version_num::text FROM control.alembic_version"
         )
         facts_count = await owner.fetchval(f"SELECT count(*) FROM {_FACTS_TABLE}")
-    assert head == "085_001"
+    assert head == "086_001"
     assert int(facts_count) == 0
 
     # Real product state arranged at the current head BEFORE the
     # downgrade: the established seed plus one authorized
     # workspace/capability and one canonical type/field.  Data only -
-    # no Agent field write - so the facts table stays empty and the
-    # 085_001 downgrade is legally allowed.
+    # no Agent field write - so the facts table stays empty, no
+    # retention row is ever captured, and the 086_001 and 085_001
+    # downgrades are legally allowed.
     _seed_token, seeded = await _seed(database)
     _legacy_token, legacy_workspace_id = await _workspace_capability(
         database,
@@ -717,7 +718,8 @@ async def test_083_18a_downgrade_empty_restores_exact_legacy_writer(
             legacy_type_id,
         )
 
-    # The direct one-step downgrade runs: only the 085 artifacts drop.
+    # The direct downgrade runs: the EMPTY 086_001 step passes, then
+    # the 085_001 step drops only its own artifacts.
     await run_migration(
         database.settings.resolved_owner_dsn(),
         expected_database=database.name,
@@ -830,7 +832,8 @@ async def test_083_18a_downgrade_empty_restores_exact_legacy_writer(
     assert base_field["label"] == "Legacy body"
     assert int(base_type) == 1
 
-    # Re-upgrade to the current head restores the capture surface.
+    # Re-upgrade the next step to 085_001 restores the capture
+    # surface.
     await run_migration(
         database.settings.resolved_owner_dsn(),
         expected_database=database.name,
@@ -851,6 +854,31 @@ async def test_083_18a_downgrade_empty_restores_exact_legacy_writer(
     assert "field_definition_patch_row_effect" in writer_def
     _assert_exact_writer_grant_surface(surface)
 
+    # Re-upgrade the final step to the current head (086_001) and
+    # restore the retained field definition patch effect surface.
+    await run_migration(
+        database.settings.resolved_owner_dsn(),
+        expected_database=database.name,
+        operation="upgrade",
+        revision="086_001",
+    )
+    async with _owner(database) as owner:
+        head = await owner.fetchval(
+            "SELECT version_num::text FROM control.alembic_version"
+        )
+        retention_back = await owner.fetchval(
+            "SELECT to_regclass("
+            " 'control.field_definition_review_retention') IS NOT NULL"
+            " AND to_regprocedure("
+            " 'control.slaif_review_retain_field_definition_patch_effects"
+            "(uuid, uuid)') IS NOT NULL"
+            " AND to_regprocedure("
+            " 'control.slaif_review_field_definition_patch_effects_read"
+            "(uuid, uuid, uuid, uuid)') IS NOT NULL"
+        )
+    assert head == "086_001"
+    assert retention_back is True
+
 
 @pytest.mark.asyncio
 async def test_083_18a_downgrade_recorded_facts_ratchet(
@@ -863,7 +891,7 @@ async def test_083_18a_downgrade_recorded_facts_ratchet(
     await reconcile(database.settings)
 
     # One real seed in this disposable fixture: two decisive field
-    # PATCH facts at the 085_001 head.
+    # PATCH facts at the 086_001 head.
     await seed_field_input_pair(database)
     async with _owner(database) as owner:
         before_head = await owner.fetchval(
@@ -872,7 +900,7 @@ async def test_083_18a_downgrade_recorded_facts_ratchet(
         before_rows = await owner.fetch(
             f"SELECT * FROM {_FACTS_TABLE} ORDER BY operation_id"
         )
-    assert before_head == "085_001"
+    assert before_head == "086_001"
     assert len(before_rows) == 2
 
     # The operator preflight chain refuses first at the established
@@ -887,8 +915,9 @@ async def test_083_18a_downgrade_recorded_facts_ratchet(
         ):
             await _assert_field_definition_patch_row_effects_downgrade(owner)
 
-    # The direct Alembic ratchet: the 085_001 downgrade body refuses
-    # before any effect, head and every fact exactly as found.
+    # The direct Alembic ratchet: the chain passes the EMPTY 086_001
+    # step and the 085_001 downgrade body refuses before any effect,
+    # head and every fact exactly as found.
     with pytest.raises(DBAPIError) as exc_info:
         await run_migration(
             database.settings.resolved_owner_dsn(),
@@ -907,7 +936,7 @@ async def test_083_18a_downgrade_recorded_facts_ratchet(
         after_rows = await owner.fetch(
             f"SELECT * FROM {_FACTS_TABLE} ORDER BY operation_id"
         )
-    assert after_head == "085_001"
+    assert after_head == "086_001"
     assert after_rows == before_rows
 
     # The empty-table preflight passes once the disposable fixture

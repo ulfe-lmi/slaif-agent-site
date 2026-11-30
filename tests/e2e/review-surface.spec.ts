@@ -2078,3 +2078,429 @@ test("review-surface-retained-collection-projection-inputs", async ({ page }) =>
 
   expect(failures(), "unexpected browser failure category").toEqual([]);
 });
+
+// ------------------------------------------------------------------
+// 083-19-a: retained field definition patch effects (authorized read)
+// ------------------------------------------------------------------
+
+type RetainedFieldEffectFact = {
+  operation_id: string;
+  family: string;
+  principal_type: string;
+  principal_id: string;
+  type_id: string;
+  field_id: string;
+  localized_before: boolean;
+  definition_version_before: number;
+  localized_after: boolean;
+  definition_version_after: number;
+};
+
+const RETAINED_FIELD_EFFECT_FACT_KEYS = [
+  "definition_version_after",
+  "definition_version_before",
+  "family",
+  "field_id",
+  "localized_after",
+  "localized_before",
+  "operation_id",
+  "principal_id",
+  "principal_type",
+  "type_id",
+];
+
+test("review-surface-retained-field-patch-effects", async ({ page }) => {
+  test.setTimeout(600_000); // two real freeze drains, same budget as the heading test
+  const credential = secrets();
+  const project = composeProject();
+  const failures = observe(page);
+
+  await login(page, credential);
+  const siteId = await demoSiteId(page);
+  const csrf = await adminCsrf(page);
+
+  const fieldEffectsPath = (
+    workspaceId: string,
+    site: string = siteId,
+    snapshotId?: string,
+  ): string => {
+    let path =
+      `/api/control/v1/sites/${site}/workspaces/${workspaceId}` +
+      `/review/field-definition-patch-effects/`;
+    if (snapshotId) path += `?snapshot_id=${snapshotId}`;
+    return path;
+  };
+
+  async function fieldEffectsRead(
+    workspaceId: string,
+    headers: Record<string, string> = {},
+    site: string = siteId,
+    snapshotId?: string,
+  ): Promise<{
+    status: number;
+    body: { code: string; message: string };
+    document: Record<string, unknown> | null;
+  }> {
+    // Same envelope handling as projectionRead (uniform denial vs document).
+    const response = await page.request.get(
+      fieldEffectsPath(workspaceId, site, snapshotId),
+      { headers },
+    );
+    const raw = (await response.json().catch(() => null)) as
+      { error?: { code?: string; message?: string } } | Record<string, unknown> | null;
+    if (raw === null || typeof raw !== "object" || "error" in raw) {
+      const envelope = (raw ?? {}) as {
+        error?: { code?: string; message?: string };
+      };
+      return {
+        status: response.status(),
+        body: {
+          code: envelope.error?.code ?? "",
+          message: envelope.error?.message ?? "",
+        },
+        document: null,
+      };
+    }
+    return {
+      status: response.status(),
+      body: { code: "", message: "" },
+      document: raw,
+    };
+  }
+
+  // ------------------- workspace A: genuine Agent field definition
+  // PATCHes (flag flip at counter 2, label-only at counter 3 -> two
+  // reviewed operations, both retained with exact write-time images).
+  const wsA = await createAgentWorkspace(
+    page,
+    siteId,
+    `083/19 field patch ${randomHex(4)}`,
+    "L4_SITE_ARCHITECT",
+  );
+  const tokenA = await createCapability(page, siteId, wsA);
+  const agentHeaders = { Authorization: `Bearer ${tokenA}` };
+
+  const typeKey = `fieldpatch08319_${randomHex(3)}`;
+  const typeCreated = await page.request.post("/api/agent/v1/content-model/types", {
+    headers: { ...agentHeaders, "Idempotency-Key": crypto.randomUUID() },
+    data: {
+      key: typeKey,
+      labels: { en: "Field patch article" },
+      slug_pattern: `/${typeKey}/{slug}`,
+    },
+  });
+  expect(typeCreated.status()).toBe(201);
+  const typeId = String(
+    ((await typeCreated.json()) as { record: { id: string } }).record.id,
+  );
+  expect(typeId).toMatch(UUID_RE);
+
+  const fieldCreated = await page.request.post(
+    `/api/agent/v1/content-model/types/${typeId}/fields`,
+    {
+      headers: { ...agentHeaders, "Idempotency-Key": crypto.randomUUID() },
+      data: {
+        key: "patch-body",
+        label: "Patch body",
+        field_type: "short_text",
+        required: false,
+        localized: false,
+        position: 0,
+      },
+    },
+  );
+  expect(fieldCreated.status()).toBe(201);
+  const fieldId = String(
+    ((await fieldCreated.json()) as { record: { id: string } }).record.id,
+  );
+  expect(fieldId).toMatch(UUID_RE);
+
+  const patchPath = `/api/agent/v1/content-model/types/${typeId}/fields/${fieldId}`;
+  const patchOne = await page.request.patch(patchPath, {
+    headers: { ...agentHeaders, "Idempotency-Key": crypto.randomUUID() },
+    data: { localized: true, expected_definition_version: 1 },
+  });
+  expect(patchOne.status()).toBe(200);
+  const patchOneBody = (await patchOne.json()) as {
+    operation_id: string;
+    record: { localized: boolean; definition_version: number };
+  };
+  expect(patchOneBody.record.localized).toBe(true);
+  expect(patchOneBody.record.definition_version).toBe(2);
+  const patchOneOp = patchOneBody.operation_id;
+  expect(patchOneOp).toMatch(UUID_RE);
+
+  const patchTwo = await page.request.patch(patchPath, {
+    headers: { ...agentHeaders, "Idempotency-Key": crypto.randomUUID() },
+    data: {
+      label: `Patch body 083/19 ${randomHex(3)}`,
+      expected_definition_version: 2,
+    },
+  });
+  expect(patchTwo.status()).toBe(200);
+  const patchTwoBody = (await patchTwo.json()) as {
+    operation_id: string;
+    record: { localized: boolean; definition_version: number };
+  };
+  // Label-only: the flag is unchanged at the further counter.
+  expect(patchTwoBody.record.localized).toBe(true);
+  expect(patchTwoBody.record.definition_version).toBe(3);
+  const patchTwoOp = patchTwoBody.operation_id;
+  expect(patchTwoOp).toMatch(UUID_RE);
+
+  // Fixture oracle for the 085 capture BEFORE the freeze: exactly two
+  // fact rows bound to the two PATCH operations, carrying the exact
+  // write-time images.  The rows are read as one JSON value (no value
+  // is embedded inside an SQL literal) and compared in the test.
+  const storedFacts = JSON.parse(
+    psql(
+      project,
+      `SELECT jsonb_agg(jsonb_build_object(
+           'operation_id', operation_id,
+           'localized_before', localized_before,
+           'definition_version_before', definition_version_before,
+           'localized_after', localized_after,
+           'definition_version_after', definition_version_after,
+           'field_id', field_id,
+           'type_id', type_id,
+           'capability_id', capability_id
+         ) ORDER BY definition_version_before)
+       FROM audit.field_definition_patch_row_effect
+      WHERE workspace_id = '${wsA}'`,
+    ),
+  ) as Array<{
+    operation_id: string;
+    localized_before: boolean;
+    definition_version_before: number;
+    localized_after: boolean;
+    definition_version_after: number;
+    field_id: string;
+    type_id: string;
+    capability_id: string;
+  }>;
+  expect(storedFacts).toHaveLength(2);
+  expect(storedFacts.map((row) => row.operation_id).sort()).toEqual(
+    [patchOneOp, patchTwoOp].sort(),
+  );
+  expect(storedFacts).toEqual([
+    {
+      operation_id: patchOneOp,
+      localized_before: false,
+      definition_version_before: 1,
+      localized_after: true,
+      definition_version_after: 2,
+      field_id: fieldId,
+      type_id: typeId,
+      capability_id: expect.any(String) as unknown as string,
+    },
+    {
+      operation_id: patchTwoOp,
+      localized_before: true,
+      definition_version_before: 2,
+      localized_after: true,
+      definition_version_after: 3,
+      field_id: fieldId,
+      type_id: typeId,
+      capability_id: expect.any(String) as unknown as string,
+    },
+  ]);
+  const capabilityId = storedFacts[0]?.capability_id ?? "";
+  expect(capabilityId).toMatch(UUID_RE);
+  expect(storedFacts[1]?.capability_id).toBe(capabilityId);
+
+  // --------------------------------------------- human freeze (via the
+  // established real enqueue + real worker drain helpers).
+  const frozenA = await freezeWorkspace(page, siteId, wsA);
+  expect(frozenA.status).toBe(202);
+  await waitForReview(page, project, siteId, wsA);
+
+  const snapARow = psql(
+    project,
+    `SELECT id || '|' || digest FROM control.review_snapshot
+      WHERE workspace_id = '${wsA}'`,
+  );
+  expect(snapARow.split("|").length).toBe(2);
+  const [snapAId, snapADigest] = snapARow.split("|") as [string, string];
+  expect(snapAId).toMatch(UUID_RE);
+  expect(snapADigest).toMatch(/^[0-9a-f]{64}$/);
+  const retentionARow = psql(
+    project,
+    `SELECT fact_count || '|' || facts_bytes || '|' || facts_digest
+       FROM control.field_definition_review_retention
+      WHERE snapshot_id = '${snapAId}'`,
+  );
+  expect(retentionARow.split("|").length).toBe(3);
+  const [countA, bytesA, digestA] = retentionARow.split("|") as [
+    string,
+    string,
+    string,
+  ];
+  // Exactly the two reviewed field-definition PATCH operations.
+  expect(Number(countA)).toBe(2);
+  expect(Number(bytesA)).toBeGreaterThan(0);
+  expect(digestA).toMatch(/^[0-9a-f]{64}$/);
+
+  // Reference denial: unknown workspace by the authorized caller.
+  const reference = await fieldEffectsRead(crypto.randomUUID());
+  expect(reference).toEqual({
+    status: 404,
+    body: {
+      code: "RESOURCE_NOT_FOUND",
+      message: "The resource is not available.",
+    },
+    document: null,
+  });
+
+  // ---------------------- current-pointer read (trusted pointer path)
+  const readFingerprint = (): string =>
+    psql(
+      project,
+      `SELECT (SELECT count(*) FROM control.field_definition_review_retention) || '|' ||
+             (SELECT count(*) FROM control.review_snapshot) || '|' ||
+             (SELECT count(*) FROM control.review_operation_manifest)`,
+    );
+  const current = await fieldEffectsRead(wsA);
+  expect(current.status).toBe(200);
+  const doc = current.document;
+  expect(doc).toBeTruthy();
+  if (!doc) throw new Error("missing retained field effects document");
+  expect(doc["status"]).toBe("captured");
+  expect(doc["schema_version"]).toBe("retained-field-definition-patch-effects/v1");
+  expect(doc["snapshot_id"]).toBe(snapAId);
+  expect(doc["snapshot_digest"]).toBe(snapADigest);
+  expect(doc["fact_count"]).toBe(Number(countA));
+  expect(doc["facts_bytes"]).toBe(Number(bytesA));
+  expect(doc["facts_digest"]).toBe(digestA);
+  const facts = doc["facts"] as RetainedFieldEffectFact[];
+  expect(Array.isArray(facts)).toBe(true);
+  expect(facts.length).toBe(Number(countA));
+  for (const fact of facts) {
+    expect(Object.keys(fact).sort()).toEqual(
+      [...RETAINED_FIELD_EFFECT_FACT_KEYS].sort(),
+    );
+    expect(fact.operation_id).toMatch(UUID_RE);
+    expect(fact.principal_id).toMatch(UUID_RE);
+    expect(fact.type_id).toMatch(UUID_RE);
+    expect(fact.field_id).toMatch(UUID_RE);
+    expect(typeof fact.localized_before).toBe("boolean");
+    expect(typeof fact.localized_after).toBe("boolean");
+    expect(Number.isInteger(fact.definition_version_before)).toBe(true);
+    expect(Number.isInteger(fact.definition_version_after)).toBe(true);
+  }
+  // The exact write-time images, independently of the PATCH responses:
+  // the flag flip at counter 2 and the label-only change (unchanged
+  // flag) at counter 3, in the deterministic operation order.
+  const byOp = new Map(facts.map((fact) => [fact.operation_id, fact]));
+  const factOne = byOp.get(patchOneOp);
+  const factTwo = byOp.get(patchTwoOp);
+  expect(factOne).toEqual({
+    operation_id: patchOneOp,
+    family: "agent",
+    principal_type: "capability",
+    principal_id: capabilityId,
+    type_id: typeId,
+    field_id: fieldId,
+    localized_before: false,
+    definition_version_before: 1,
+    localized_after: true,
+    definition_version_after: 2,
+  });
+  expect(factTwo).toEqual({
+    operation_id: patchTwoOp,
+    family: "agent",
+    principal_type: "capability",
+    principal_id: capabilityId,
+    type_id: typeId,
+    field_id: fieldId,
+    localized_before: true,
+    definition_version_before: 2,
+    localized_after: true,
+    definition_version_after: 3,
+  });
+
+  // ---------------------- named snapshot read (exact binding path)
+  const named = await fieldEffectsRead(wsA, {}, siteId, snapAId);
+  expect(named.status).toBe(200);
+  expect(named.document).toEqual(doc);
+  expect(named.document).toMatchObject({ snapshot_id: snapAId });
+
+  // ------------------- workspace B: frozen without a field PATCH ->
+  // captured with an EMPTY facts array (distinct from unavailable).
+  const wsB = await createAgentWorkspace(
+    page,
+    siteId,
+    `083/19 field patch empty ${randomHex(4)}`,
+    "L2_SITE_EDITOR",
+  );
+  const frozenB = await freezeWorkspace(page, siteId, wsB);
+  expect(frozenB.status).toBe(202);
+  await waitForReview(page, project, siteId, wsB);
+  const snapBId = psql(
+    project,
+    `SELECT id FROM control.review_snapshot
+      WHERE workspace_id = '${wsB}'`,
+  );
+  expect(snapBId).toMatch(UUID_RE);
+  const empty = await fieldEffectsRead(wsB);
+  expect(empty.status).toBe(200);
+  expect(empty.document).toMatchObject({
+    status: "captured",
+    snapshot_id: snapBId,
+    fact_count: 0,
+    facts: [],
+  });
+
+  // Cross-workspace named lookup: the snapshot row's own
+  // site/workspace binding is checked, so the other workspace's
+  // snapshot is a uniform refusal (no oracle).
+  expect((await fieldEffectsRead(wsA, {}, siteId, snapBId)).status).toBe(404);
+  expect((await fieldEffectsRead(wsB, {}, siteId, snapAId)).status).toBe(404);
+  // Unknown snapshot id: same uniform refusal.
+  expect((await fieldEffectsRead(wsA, {}, siteId, crypto.randomUUID())).status).toBe(
+    404,
+  );
+
+  // ------------------------------ uniform denial matrix (no oracle)
+  // Nonmember: real vs random workspace ids are indistinguishable.
+  const nonmember = seedHumanSession(project, credential.fixtureUserOne);
+  expect(await fieldEffectsRead(wsA, { cookie: nonmember.cookie })).toEqual(reference);
+  expect(
+    await fieldEffectsRead(crypto.randomUUID(), { cookie: nonmember.cookie }),
+  ).toEqual(reference);
+  // Wrong-site binding: real workspace under another site.
+  expect(await fieldEffectsRead(wsA, {}, PARITY_SITE_ID)).toEqual(reference);
+  // Fresh ACTIVE workspace without a snapshot: indistinguishable.
+  const wsFresh = await createAgentWorkspace(
+    page,
+    siteId,
+    `083/19 field patch active ${randomHex(4)}`,
+    "L2_SITE_EDITOR",
+  );
+  expect(await fieldEffectsRead(wsFresh)).toEqual(reference);
+  // Malformed snapshot id query: framework-layer validation refusal.
+  const crafted = await page.request.get(
+    `${fieldEffectsPath(wsA)}?snapshot_id=not-a-uuid`,
+  );
+  expect(crafted.status()).toBe(422);
+  expect((await crafted.json()) as { error: unknown }).toMatchObject({
+    error: { code: "VALIDATION_ERROR" },
+  });
+
+  // -------------------------------- read is side-effect-free + 405s
+  const before = readFingerprint();
+  for (let index = 0; index < 3; index += 1) {
+    expect((await fieldEffectsRead(wsA)).status).toBe(200);
+    expect((await fieldEffectsRead(wsB)).status).toBe(200);
+  }
+  expect(readFingerprint()).toBe(before);
+  for (const method of ["POST", "PATCH", "DELETE"] as const) {
+    const response = await page.request.fetch(fieldEffectsPath(wsA), {
+      method,
+      headers: { "X-CSRF-Token": csrf },
+      data: {},
+    });
+    expect(response.status(), method).toBe(405);
+  }
+
+  expect(failures(), "unexpected browser failure category").toEqual([]);
+});

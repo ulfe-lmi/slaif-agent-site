@@ -787,6 +787,28 @@ RETAINED_COLLECTION_PROJECTION_INPUTS_WORKER_FUNCTIONS = {
         "p_workspace_id uuid, p_site_id uuid",
     ): "uuid, uuid",
 }
+# 083/19-a: the 086_001 retained field definition patch effects
+# contract.  The worker capture definer and the human review read
+# definer are REQUIRED exactly when the database head is at or
+# after the introducing revision 086_001: a coherent historical
+# head legitimately lacks them, while a current head missing
+# either must never validate as ready (the freeze capture has no
+# durable fallback, and the review read is the only authorized
+# exposure of the owner-restricted retention table).
+RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_HEAD = 86
+RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_CONTROL_FUNCTIONS = {
+    (
+        "slaif_review_field_definition_patch_effects_read",
+        "p_workspace_id uuid, p_site_id uuid, p_snapshot_id uuid,"
+        " p_user_account_id uuid",
+    ): "uuid, uuid, uuid, uuid",
+}
+RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_WORKER_FUNCTIONS = {
+    (
+        "slaif_review_retain_field_definition_patch_effects",
+        "p_workspace_id uuid, p_site_id uuid",
+    ): "uuid, uuid",
+}
 # 084/1-a: the 082_001 same-workspace re-review contract.  The human
 # re-review entry point (CONTROL EXECUTE) and its owner-internal
 # transition helper (no role EXECUTE at any head) are REQUIRED
@@ -1685,6 +1707,36 @@ async def apply_product_privileges(
                 f'"control".{quote_identifier(name)}({signature}) '
                 'TO "slaif_review_worker"'
             )
+    # 083/19-a phase handling: the 086_001 retained field
+    # definition patch effects surface exists only from that head
+    # forward, so the grants are phase-guarded and a
+    # historical-phase database is not an error.  The verifier, not
+    # the grant, enforces the current-head requirement.
+    if apply_head is None or apply_head >= RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_HEAD:
+        for (
+            (
+                name,
+                _identity,
+            ),
+            signature,
+        ) in RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_CONTROL_FUNCTIONS.items():
+            await connection.execute(
+                "GRANT EXECUTE ON FUNCTION "
+                f'"control".{quote_identifier(name)}({signature}) '
+                f"TO {quote_identifier(CONTROL_ROLE)}"
+            )
+        for (
+            (
+                name,
+                _identity,
+            ),
+            signature,
+        ) in RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_WORKER_FUNCTIONS.items():
+            await connection.execute(
+                "GRANT EXECUTE ON FUNCTION "
+                f'"control".{quote_identifier(name)}({signature}) '
+                'TO "slaif_review_worker"'
+            )
     # 084/1-a phase handling: the 082_001 same-workspace re-review
     # surface exists only from that head forward, so the grant is
     # phase-guarded and a historical-phase database is not an error.
@@ -2218,6 +2270,13 @@ async def _function_violations(
         head_number is not None
         and head_number < RETAINED_COLLECTION_PROJECTION_INPUTS_HEAD
     )
+    # 083/19-a: the retained field definition patch effects surface
+    # is phase-bound the same way: valid at or after 086, and an
+    # unknown head validates the current surface only.
+    retained_field_effects_old_phase = (
+        head_number is not None
+        and head_number < RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_HEAD
+    )
     # 084/1-a: the same-workspace re-review surface is phase-bound the
     # same way: valid at or after 082, and an unknown head validates
     # the current surface only.
@@ -2308,6 +2367,18 @@ async def _function_violations(
             in RETAINED_COLLECTION_PROJECTION_INPUTS_WORKER_FUNCTIONS
             and not retained_collection_old_phase
         )
+        is_retained_field_effects_control_function = (
+            schema == "control"
+            and control_identity
+            in RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_CONTROL_FUNCTIONS
+            and not retained_field_effects_old_phase
+        )
+        is_retained_field_effects_worker_function = (
+            schema == "control"
+            and control_identity
+            in RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_WORKER_FUNCTIONS
+            and not retained_field_effects_old_phase
+        )
         is_re_review_function = (
             schema == "control"
             and control_identity in SAME_WORKSPACE_RE_REVIEW_FUNCTIONS
@@ -2352,6 +2423,8 @@ async def _function_violations(
             or is_retained_facts_worker_function
             or is_retained_collection_control_function
             or is_retained_collection_worker_function
+            or is_retained_field_effects_control_function
+            or is_retained_field_effects_worker_function
             or is_re_review_function
         ) and (not security_definer or "search_path=pg_catalog" not in config):
             violations.append(f"function/{schema}.{name}/unsafe-security-definer")
@@ -2481,6 +2554,11 @@ async def _function_violations(
                 or (is_retained_collection_control_function and role == CONTROL_ROLE)
                 or (
                     is_retained_collection_worker_function
+                    and role == "slaif_review_worker"
+                )
+                or (is_retained_field_effects_control_function and role == CONTROL_ROLE)
+                or (
+                    is_retained_field_effects_worker_function
                     and role == "slaif_review_worker"
                 )
                 or (
@@ -2709,6 +2787,43 @@ async def _function_violations(
                 violations.append(
                     f"function/control/{name}/"
                     "unexpected-retained-collection-inputs-object"
+                )
+    # 083/19-a: the retained field definition patch effects surface
+    # exists exactly in its own phase (missing at or after the
+    # introducing head is a violation; present below it is an
+    # unexpected restored object).
+    if (
+        head_number is None
+        or head_number >= RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_HEAD
+    ):
+        for (
+            name,
+            _identity,
+        ), signature in (
+            *RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_CONTROL_FUNCTIONS.items(),
+            *RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_WORKER_FUNCTIONS.items(),
+        ):
+            exists = await connection.fetchval(
+                "SELECT to_regprocedure($1)",
+                f"control.{quote_identifier(name)}({signature})",
+            )
+            if exists is None:
+                violations.append(f"function/control/{name}/missing-required-object")
+    else:
+        for (
+            name,
+            _identity,
+        ), signature in (
+            *RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_CONTROL_FUNCTIONS.items(),
+            *RETAINED_FIELD_DEFINITION_PATCH_EFFECTS_WORKER_FUNCTIONS.items(),
+        ):
+            exists = await connection.fetchval(
+                "SELECT to_regprocedure($1)",
+                f"control.{quote_identifier(name)}({signature})",
+            )
+            if exists is not None:
+                violations.append(
+                    f"function/control/{name}/unexpected-retained-field-effects-object"
                 )
     # 084/1-a: the same-workspace re-review surface exists exactly in
     # its own phase.  The owner-internal helper carries no role
