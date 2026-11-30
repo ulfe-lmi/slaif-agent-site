@@ -990,11 +990,13 @@ async def test_binding_refusals_leave_no_partial_state(
     """A known inconsistent candidate for a reviewed operation
     refuses the trusted capture before any write - the exact
     completion-identity principal, the fact row's workspace binding
-    and the journal-verified capability - leaves the existing
-    retention row untouched, makes the authorized human read
-    uniformly unavailable through the read-time identity recheck,
-    and serves the unchanged captured set again once the exact
-    stored bytes are restored."""
+    and the journal-verified capability - and leaves the existing
+    retention row untouched. The corrupted stored manifest makes
+    the authorized human named read uniformly unavailable through
+    the read-time identity recheck; the two source-fact mutations
+    are capture refusals only (the read checks the immutable
+    stored envelope). Once the exact stored bytes are restored the
+    read serves the unchanged captured set again."""
 
     database = agent_site_database
     media_root = tmp_path / "media"

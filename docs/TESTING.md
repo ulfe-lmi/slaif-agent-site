@@ -1413,16 +1413,21 @@ real native tests on the disposable cluster:
   while the same snapshot without its retention row is
   `unavailable` with the `pre_feature_snapshot` reason; the review
   document is preserved in both cases.
-- Binding refusals leave no partial state: corrupting the manifest
-  completion identity of the covered operation, moving the fact row
-  to the sibling workspace, or diverging its capability from the
-  actual completed journal row each refuses the trusted capture
-  before any write (the exact completion-identity, workspace-binding
-  and journal sides of the cross-check), leaves the existing
-  retention row untouched, makes the authorized read uniformly
-  unavailable through the read-time identity recheck, and serves the
-  unchanged captured set again once the exact stored bytes are
-  restored.
+- Binding refusals leave no partial state: corrupting the stored
+  manifest completion identity of the covered operation, moving the
+  pre-freeze source fact row to the sibling workspace, or diverging
+  its capability from the actual completed journal row each refuses
+  the trusted capture before any write (the exact
+  completion-identity, workspace-binding and journal sides of the
+  cross-check) and leaves the existing retention row untouched. The
+  corrupted stored manifest is additionally checked through the
+  read: the authorized named read is then uniformly unavailable
+  through the read-time identity recheck of the stored envelope, and
+  serves the unchanged captured set again once the exact stored
+  bytes are restored. The two source-fact mutations are capture
+  refusals only - the read checks the immutable stored envelope,
+  not the live facts, and after their exact restore the read serves
+  the same set.
 - The exact canonical byte measurement: the owner re-measures the
   exact pre-assembly total over the migration's own shared record
   projection (the same text the definer measures, so the shapes

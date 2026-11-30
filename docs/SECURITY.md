@@ -964,10 +964,11 @@ reviewed site and workspace, the fact's capability, resource type
 operation agreeing with the journal field-for-field (operation,
 family, principal type `capability`, principal the journal's
 capability, resource type, updated field). A reviewed operation
-with no fact row is uncovered or historical - neither retained nor
-claimed as reviewed. The retained record preserves the four
-recorded write-time images exactly, plus the operation,
-field/type identity and the journal-verified principal.
+with no fact row is still a reviewed operation; it simply
+contributes no retained fact, and a historical or uncovered edit is
+possible. The retained record preserves the four recorded
+write-time images exactly, plus the operation, field/type identity
+and the journal-verified principal.
 
 Budgets are enforced before measurement, materialization or
 aggregation: at most 256 retained records (the EXACT candidate rows
