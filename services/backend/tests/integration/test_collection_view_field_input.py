@@ -633,31 +633,32 @@ async def test_083_16a_downgrade_safe_conditional_and_restore(
 ) -> None:
     """Empty tables roll back the exact legacy bodies step by step.
 
-    From the current head the empty 085_001 and 084_001 steps
-    drop only their own artifacts, the 083_001 step restores the
-    exact legacy body, which still serves a real create, and the
-    re-upgrade restores every surface to the current head.  The
-    recorded-facts ratchet is proven in its own fresh-head test
-    so this fixture's real legacy pending view work never meets
-    the operator upgrade gate.
+    From the current head the empty 086_001, 085_001 and 084_001
+    steps drop only their own artifacts, the 083_001 step restores
+    the exact legacy body, which still serves a real create, and
+    the re-upgrade restores every surface to the current head.
+    The recorded-facts ratchet is proven in its own fresh-head
+    test so this fixture's real legacy pending view work never
+    meets the operator upgrade gate.
     """
 
     database = agent_site_database
-    # Real migrations to the 085_001 head (fresh fixture is unmigrated).
+    # Real migrations to the 086_001 head (fresh fixture is unmigrated).
     await upgrade(database.settings)
     await reconcile(database.settings)
 
-    # The current head sits two revisions above the targeted 083_001
-    # contract.  With an EMPTY retention table and an EMPTY field-
-    # definition facts table the 085_001 and 084_001 downgrade steps
-    # are safe: each drops only its own artifacts and leaves the 083_001
-    # field-input surface exactly in place for the targeted step below.
+    # The current head sits three revisions above the targeted
+    # 083_001 contract.  With EMPTY 086/084 retention tables and an
+    # EMPTY field-definition facts table the 086_001, 085_001 and
+    # 084_001 downgrade steps are safe: each drops only its own
+    # artifacts and leaves the 083_001 field-input surface exactly
+    # in place for the targeted step below.
     async with _owner(database) as owner:
         head = await owner.fetchval(
             "SELECT version_num::text FROM control.alembic_version"
         )
         empty = await owner.fetchval(f"SELECT count(*) FROM {_FACTS_TABLE}")
-    assert head == "085_001"
+    assert head == "086_001"
     assert int(empty) == 0
 
     await run_migration(
@@ -752,10 +753,10 @@ async def test_083_16a_downgrade_safe_conditional_and_restore(
     assert validator_back is True
     assert retention_back is True
 
-    # Re-upgrade the final step to the current head (085_001) and
-    # restore the row-effect capture surface.  The direct step
-    # migrations do not consult the operator pending-work gate, so
-    # the legacy pending view work above does not affect this proof.
+    # Re-upgrade the next step to 085_001 and restore the row-effect
+    # capture surface.  The direct step migrations do not consult
+    # the operator pending-work gate, so the legacy pending view
+    # work above does not affect this proof.
     await run_migration(
         database.settings.resolved_owner_dsn(),
         expected_database=database.name,
@@ -783,6 +784,31 @@ async def test_083_16a_downgrade_safe_conditional_and_restore(
     assert effects_back is True
     assert "WITH prior AS" in str(definer)
 
+    # Re-upgrade the final step to the current head (086_001) and
+    # restore the retained field definition patch effect surface.
+    await run_migration(
+        database.settings.resolved_owner_dsn(),
+        expected_database=database.name,
+        operation="upgrade",
+        revision="086_001",
+    )
+    async with _owner(database) as owner:
+        head = await owner.fetchval(
+            "SELECT version_num::text FROM control.alembic_version"
+        )
+        retention_back = await owner.fetchval(
+            "SELECT to_regclass("
+            " 'control.field_definition_review_retention') IS NOT NULL"
+            " AND to_regprocedure("
+            " 'control.slaif_review_retain_field_definition_patch_effects"
+            "(uuid, uuid)') IS NOT NULL"
+            " AND to_regprocedure("
+            " 'control.slaif_review_field_definition_patch_effects_read"
+            "(uuid, uuid, uuid, uuid)') IS NOT NULL"
+        )
+    assert head == "086_001"
+    assert retention_back is True
+
 
 @pytest.mark.asyncio
 async def test_083_16a_downgrade_recorded_facts_ratchet(
@@ -794,12 +820,13 @@ async def test_083_16a_downgrade_recorded_facts_ratchet(
     field PATCHes record exactly the two decisive 085 facts and the
     real collection-view writes record the two 083_001 facts.  The
     operator path refuses first (081 guard); the direct downgrade to
-    082_001 then passes the arranged-empty 085_001 and the empty
-    084_001 steps and stops at the 083_001 ratchet, leaving the head,
-    the arranged 085 shape and every 083_001 fact exactly as found."""
+    082_001 then passes the empty 086_001, the arranged-empty 085_001
+    and the empty 084_001 steps and stops at the 083_001 ratchet,
+    leaving the head, the arranged 085 shape and every 083_001 fact
+    exactly as found."""
 
     database = agent_site_database
-    # Real migrations to the 085_001 head (fresh fixture is
+    # Real migrations to the 086_001 head (fresh fixture is
     # unmigrated; the seed's operator upgrade is a no-op at head).
     facts = await seed_field_input_pair(database)
     async with _owner(database) as owner:
@@ -809,7 +836,7 @@ async def test_083_16a_downgrade_recorded_facts_ratchet(
         before_rows = await owner.fetch(
             f"SELECT * FROM {_FACTS_TABLE} ORDER BY operation_id"
         )
-    assert before_head == "085_001"
+    assert before_head == "086_001"
     assert len(before_rows) == 2
 
     with pytest.raises(BootstrapStateError, match="retained heading review facts"):
@@ -871,7 +898,7 @@ async def test_083_16a_downgrade_recorded_facts_ratchet(
         effects_left = await owner.fetchval(
             f"SELECT count(*) FROM {_M085._FACTS_TABLE}"
         )
-    assert after_head == "085_001"
+    assert after_head == "086_001"
     assert after_rows == before_rows
     assert int(effects_left) == 0
 

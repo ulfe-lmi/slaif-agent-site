@@ -52,6 +52,7 @@ _PHASE_ERROR_CODES = {
     "complete": "SNAPSHOT_COMPLETE_FAILED",
     "retention": "HEADING_RETENTION_FAILED",
     "collection_retention": "COLLECTION_PROJECTION_RETENTION_FAILED",
+    "field_retention": "FIELD_DEFINITION_RETENTION_FAILED",
 }
 _DOMAIN_ERROR_CODES = {
     "REVIEW_WORKSPACE_NOT_FOUND": "STATE_DRIFT",
@@ -427,6 +428,22 @@ async def run_freeze_job(
                     await connection.fetchval(
                         "SELECT"
                         " control.slaif_review_retain_collection_projection_inputs("
+                        "$1, $2)",
+                        workspace_id,
+                        site_id,
+                    )
+                    # Step 6d: bind the genuine 085_001 field-
+                    # definition PATCH row effects of this
+                    # workspace to the same immutable review, in
+                    # this SAME locked transaction (atomic with the
+                    # snapshot row, the companion row, the pointer
+                    # and the job state): a known inconsistent
+                    # binding or budget violation refuses the whole
+                    # freeze with no partial state.
+                    phase = "field_retention"
+                    await connection.fetchval(
+                        "SELECT"
+                        " control.slaif_review_retain_field_definition_patch_effects("
                         "$1, $2)",
                         workspace_id,
                         site_id,

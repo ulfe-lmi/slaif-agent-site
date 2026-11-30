@@ -1380,3 +1380,92 @@ native tests on the disposable cluster:
 The module runs unfiltered as the twelfth exact module path of the
 trusted mutation-completion (TC) command in the existing PostgreSQL
 14..18 Group B children, with no `-k` selection.
+
+## Retained field definition patch effects (083/19)
+
+The retained field definition patch effects increment (083/19,
+revision `086_001`) binds the 085_001 field-definition PATCH row
+effects of the exact reviewed operation set to the immutable review
+created by the real freeze worker. The focused
+`test_retained_field_definition_patch_effects.py` module adds six
+real native tests on the disposable cluster:
+
+- The real lifecycle: the 083/16 two-workspace pair fixture advances
+  the same definition counter to equal values with opposite
+  `localized` images, and one further real Agent label-only PATCH in
+  workspace A records an unchanged flag at a further counter. The
+  real human Control freeze route stages the durable job and the
+  real worker run retains exactly the two reviewed field-definition
+  PATCH operations of A with the genuine write-time images (the
+  reviewed collection-view create is uncovered and never retained,
+  and B's sibling fact is never selected). The real B accept
+  publishes while A stays in review, A's stale accept is a durable
+  refusal, the real re-review names the new pointer, and the named
+  A1 read serves the original bytes and digest after the pointer
+  move. The real human discard performs one terminal cleanup and the
+  retained history of both A reviews and B's review (with the audit
+  facts) survives it. The denial matrix, the malformed-snapshot 422
+  and the side-effect-free fingerprint (with the POST/PATCH/DELETE
+  405s) are proven through the real public read route.
+- Pre-feature unavailability is distinct from a captured empty set:
+  a real freeze of a no-op workspace is `captured` with the exact
+  empty facts array (count 0, two canonical bytes, the `[]` digest),
+  while the same snapshot without its retention row is
+  `unavailable` with the `pre_feature_snapshot` reason; the review
+  document is preserved in both cases.
+- Binding refusals leave no partial state: corrupting the manifest
+  completion identity of the covered operation, moving the fact row
+  to the sibling workspace, or diverging its capability from the
+  actual completed journal row each refuses the trusted capture
+  before any write (the exact completion-identity, workspace-binding
+  and journal sides of the cross-check), leaves the existing
+  retention row untouched, makes the authorized read uniformly
+  unavailable through the read-time identity recheck, and serves the
+  unchanged captured set again once the exact stored bytes are
+  restored.
+- The exact canonical byte measurement: the owner re-measures the
+  exact pre-assembly total over the migration's own shared record
+  projection (the same text the definer measures, so the shapes
+  cannot drift) for a real set of three reviewed field PATCHes, and
+  the stored envelope byte count equals that total; the served array
+  is in the deterministic operation order with the stored
+  (verified) count, bytes and digest.
+- The late fault: a fixture-owned AFTER INSERT trigger on the new
+  retention table (dropped in finally) faults the real freeze after
+  the manifest staging. The job fails
+  `FIELD_DEFINITION_RETENTION_FAILED`, the workspace stays FREEZING
+  with the pointer unset, and no snapshot, manifest, 084 companion
+  or 086 retention row survives (the 085 facts intact); the retry
+  captures exactly one correctly bound record.
+- Authority and the safe conditional downgrade: the head is
+  `086_001`; the table is owner-only (no runtime role holds any
+  table privilege); the capture definer is EXECUTE for
+  `slaif_review_worker` only and the read definer for
+  `slaif_control` only, proven both by `has_function_privilege` over
+  every role and by the real role logins' server refusals. The
+  operator downgrade stays behind the 081 retained-heading ratchet;
+  the direct one-step downgrade to `085_001` refuses under the
+  retention lock with rows (head and every row exactly as found),
+  and with an EMPTY table drops exactly the read definer, the
+  capture definer and the table, leaving the 085 surface intact;
+  the re-upgrade restores the surface and the exact grants.
+
+The module runs unfiltered as the thirteenth exact module path of
+the trusted mutation-completion (TC) command in the existing
+PostgreSQL 14..18 Group B children, with no `-k` selection.
+
+The public NGINX review-surface E2E project gains one test
+(`review-surface-retained-field-patch-effects` in
+`tests/e2e/review-surface.spec.ts`): a real Agent type/field create
+plus two real field PATCHes (the flag flip and a label-only change
+at a further counter), the pre-freeze psql oracle on the 085 facts
+table (exactly two rows with the exact write-time images, read as
+one JSON value), the real freeze, and the authorized read through
+NGINX - the current-pointer and exact named-snapshot documents
+(equality asserted) against the psql snapshot and retention rows,
+the captured-empty second workspace, the uniform denial matrix
+(nonmember, wrong site, fresh workspace, cross-workspace and
+unknown named snapshots, the malformed 422) and the
+side-effect-free fingerprint with the 405s. The pointer-move and
+terminal-cleanup story is proven natively by the lifecycle test
+above.

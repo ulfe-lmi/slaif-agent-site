@@ -102,6 +102,13 @@ _DOWNGRADE_RETAINED_COLLECTION_PROJECTION_INPUTS = (
     "evidence unbound from its snapshot and manifest identity"
 )
 
+_DOWNGRADE_RETAINED_FIELD_DEFINITION_PATCH_EFFECTS = (
+    "bootstrap downgrade refused: the retained field definition patch "
+    "effects (migration 086_001) has no supported downgrade below it; "
+    "removing the retention surface would leave retained review "
+    "evidence unbound from its snapshot and manifest identity"
+)
+
 _DOWNGRADE_FIELD_DEFINITION_PATCH_ROW_EFFECTS = (
     "bootstrap downgrade refused: recorded field-definition patch row "
     "effect facts (migration 085_001) must be preserved; removing the "
@@ -723,6 +730,41 @@ async def _assert_field_definition_patch_row_effects_downgrade(
         raise BootstrapStateError(_DOWNGRADE_FIELD_DEFINITION_PATCH_ROW_EFFECTS)
 
 
+async def _assert_retained_field_definition_patch_effects_downgrade(
+    connection: Any,
+) -> None:
+    """Operator-path preflight for the retained field definition
+    patch effects.
+
+    The operator always downgrades to base, so ANY head retaining
+    the 086_001 retained field definition patch effects - the
+    current head or a later one - is checked before effects:
+    retained rows bind the review evidence to the exact snapshot
+    and manifest identity, and removing the surface while rows
+    exist would leave that evidence uninterpretable.  The check is
+    CONDITIONAL on live state (the safe rollback contract of this
+    revision): an empty retention table refuses nothing at the
+    operator preflight - the 081 retained heading facts guard
+    still refuses any operator downgrade on a hardened deployment
+    first - and the 086_001 Alembic downgrade body is the
+    conditional line of defense for direct migration invocations.
+    The check reads product catalog metadata only (table presence
+    and row count, like the 083_001 preflight); the refusal
+    happens before the readiness PENDING marker is committed,
+    before the content COW disable, and before any migration step,
+    so readiness, COW state, grants, canonical and pending rows
+    and the retention history are left exactly as found.
+    """
+    if await connection.fetchval(
+        "SELECT to_regclass('control.field_definition_review_retention') IS NULL"
+    ):
+        return
+    if await connection.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM control.field_definition_review_retention)"
+    ):
+        raise BootstrapStateError(_DOWNGRADE_RETAINED_FIELD_DEFINITION_PATCH_EFFECTS)
+
+
 async def _assert_collection_view_field_input_downgrade(
     connection: Any,
 ) -> None:
@@ -823,6 +865,7 @@ async def downgrade(settings: BootstrapSettings) -> None:
         await _assert_no_retained_heading_review_facts_downgrade(connection)
         await _assert_collection_projection_retention_downgrade(connection)
         await _assert_field_definition_patch_row_effects_downgrade(connection)
+        await _assert_retained_field_definition_patch_effects_downgrade(connection)
         await _assert_collection_view_field_input_downgrade(connection)
         await _assert_no_heading_row_effect_downgrade(connection)
         await _assert_no_reviewed_operation_binding_downgrade(connection)
