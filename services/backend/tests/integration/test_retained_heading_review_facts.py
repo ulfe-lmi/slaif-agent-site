@@ -1642,7 +1642,12 @@ async def test_retention_authority_boundaries_and_downgrade_ratchet(
     the real review snapshot and operation manifest are preserved."""
 
     database = agent_site_database
-    ids = await _seed_site(database, media_root=None, with_ops=False)
+    # The 087_001 direct-downgrade ratchet makes every head at or
+    # above 087_001 a dead end for the raw chain under test, so this
+    # historical 081 subject is staged at its own released head.
+    ids = await _seed_site(
+        database, media_root=None, with_ops=False, historical_head="086_001"
+    )
     site_id: UUID = ids["site_id"]
     delegator_id: UUID = ids["delegator_id"]
 

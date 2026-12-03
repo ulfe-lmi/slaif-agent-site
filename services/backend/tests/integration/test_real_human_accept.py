@@ -63,6 +63,7 @@ from slaif_agent_site.control_api.config import (
 from slaif_agent_site.control_api.database import ControlDatabase
 from slaif_agent_site.db.connections import owner_connection
 from slaif_agent_site.db.executor import AsyncpgExecutor
+from slaif_agent_site.db.migrations import run_migration
 from slaif_agent_site.db.roles import quote_identifier
 from slaif_agent_site.editor_api.app import create_app as create_editor_app
 from slaif_agent_site.editor_api.database import EditorDatabase
@@ -86,6 +87,7 @@ from slaif_agent_site.review_worker.config import (
     ReviewWorkerSettings,
 )
 from slaif_agent_site.review_worker.freeze_job import run_freeze_job
+from test_agent_mutations import _expected_head_override
 from test_human_editor_production_http import (
     CONTROL_LOGIN,
     CONTROL_PASSWORD,
@@ -227,15 +229,29 @@ async def _seed_site(
     *,
     media_root: Path | None,
     with_ops: bool,
+    historical_head: str | None = None,
 ) -> dict[str, Any]:
     """One site with renderable content; optionally real COW operations.
 
     ``media_root=None`` seeds the media record without on-disk bytes
     (the enqueue/route/claim tests never finalize media).
+    ``historical_head`` boots the released head instead of the current
+    one (test-only staging for historical downgrade subjects; the
+    default keeps the current-head behavior for every other caller).
     """
 
-    await upgrade(database.settings)
-    await reconcile(database.settings)
+    if historical_head is None:
+        await upgrade(database.settings)
+        await reconcile(database.settings)
+    else:
+        await run_migration(
+            database.settings.resolved_owner_dsn(),
+            expected_database=database.name,
+            operation="upgrade",
+            revision=historical_head,
+        )
+        with _expected_head_override(historical_head):
+            await reconcile(database.settings)
     media_id = uuid4()
     page_id = uuid4()
     section_id = uuid4()

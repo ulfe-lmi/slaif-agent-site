@@ -1030,3 +1030,57 @@ field-definition facts guard (the operator stays behind the 081
 retained-heading ratchet first), so the established refusal
 ordering is unchanged and this revision adds no new grant surface
 beyond the two narrow definers and no foundation change.
+
+The field revision producer (revision `087_001`, increment 083/20)
+adds the internal write-side identity to the effective field row: a
+nullable product-owned UUID `producer_operation_id` on
+`content.field_definition` that the decisive existing Agent
+field-definition PATCH UPDATE sets to the associated trusted server
+operation ID (`app.operation_id`, the transaction value the
+foundation session sets - never request input), read once before the
+decisive write and carried in the same statement that advances the
+definition counter. Write coverage is exactly bounded: the complete
+field writer inventory is the Agent field update definer (stamps)
+and the human Editor field writer (clears, `producer_operation_id =
+NULL`) - both ordinary Human and Human-on-Agent HTTP request
+contexts reach that one writer; the create definers insert explicit
+column lists (new rows start NULL), the delete definer deletes
+rows, and no inferred or backfilled origin exists anywhere. A
+stale, refused, or rolled-back write leaves the prior field, type
+and producer state; a replay never reaches the definer and creates
+no new stamp; historical and newly created rows carry NULL (unknown
+origin); and the canonical row receives a stamp or a cleared state
+only through ordinary authorized publication of the corresponding
+row.
+
+The UUID stays internal: no client supplies it, and no new route,
+API field, privilege or resource is added. The 15 explicit public
+field keys (the 076 frozen field documents, the Agent and Editor
+field responses) are preserved, and the deployed 082 version of the
+071 human review read model excludes the internal key from all
+fields-family shapes - the full added/deleted field rows (its
+`current_json` shaping) and both sides of a modified field diff
+(including a mutation over a stamped prior value) - while the other
+fifteen family blocks, the 082 trusted pointer and authorization
+semantics are byte-identical. No foundation internals are queried
+and no generated relation is edited; the COW change log is rebuilt
+by the foundation itself when COW is re-enabled.
+
+Migration is only through the documented quiesced operator
+transition: public pending-operation inspection, public COW disable,
+migration on the ordinary product table, then public reconcile,
+hardening and privilege validation. The online migration preflight
+refuses before any effect when the relation is the COW view, so a
+direct upgrade over a live foundation state cannot partially add
+the column, and it refuses over an absent trusted writer surface.
+Ordinary runtime cannot migrate. Recovery is a one-way ratchet: the
+direct one-step downgrade to `086_001` refuses before any effect
+(`FIELD_REVISION_PRODUCER_DOWNGRADE_UNSUPPORTED`, P0001) on every
+state including a quiesced, unstamped database - the physical
+revision is not rollback-able on any supported path and no
+conditional drop is provided. The operator downgrade chain is
+unchanged (the existing unconditional 081 retained-heading guard
+refuses first on a hardened deployment). The grant surface is
+unchanged: the re-emitted definers re-assert their exact original
+grant surfaces, no column-level or table privilege is added, and no
+new function is created.

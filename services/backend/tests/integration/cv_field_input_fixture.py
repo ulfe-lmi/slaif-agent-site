@@ -180,13 +180,26 @@ class FieldInputFacts:
     view_b_projection: tuple[str, ...]
 
 
-async def seed_field_input_pair(database: AgentSiteDatabase) -> FieldInputFacts:
+async def seed_field_input_pair(
+    database: AgentSiteDatabase,
+    *,
+    historical_head: str | None = None,
+    same_localized: bool = False,
+) -> FieldInputFacts:
     """Build the two-workspace field input pair and declare its facts.
 
     Leaves both workspaces' mutations PENDING in their overlays; the
     canonical rows are asserted unchanged at the end.
+    ``historical_head`` boots the released head instead of the current
+    one (test-only staging for historical downgrade subjects; the
+    default keeps the current-head behavior for every other caller).
+    ``same_localized`` drives BOTH real Agent PATCH requests with the
+    same ``localized`` boolean (True, a genuine change from the False
+    canonical base) for the 083/20 equal-counter sibling proof; the
+    default keeps the opposite-flag A True / B False behavior for
+    every prior caller.
     """
-    _seed_token, seeded = await _seed(database)
+    _seed_token, seeded = await _seed(database, historical_head=historical_head)
     site_id = seeded["site_id"]
     delegator_id = seeded["delegator_id"]
     type_id = uuid4()
@@ -273,9 +286,10 @@ async def seed_field_input_pair(database: AgentSiteDatabase) -> FieldInputFacts:
             transport=httpx.ASGITransport(app=app), base_url="http://agent.test"
         ) as client:
             # --- 3+4. Per workspace: PATCH, public re-read, view create ---
+            localized_b = True if same_localized else False
             for label, token, _workspace_id, localized, view_key in (
                 ("a", token_a, workspace_a_id, True, "08316-a-view"),
-                ("b", token_b, workspace_b_id, False, "08316-b-view"),
+                ("b", token_b, workspace_b_id, localized_b, "08316-b-view"),
             ):
                 headers = {"Authorization": f"Bearer {token}"}
                 patch = await client.patch(

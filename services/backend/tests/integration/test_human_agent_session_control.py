@@ -527,5 +527,5 @@ async def test_session_migrations_round_trip_through_037(
         revision="head",
     )
     await reconcile(database.settings)
-    # Final one-way upgrade of this loop: the real current head (086).
-    assert (await status(database.settings)).revision == "086_001"
+    # Final one-way upgrade of this loop: the real current head (087).
+    assert (await status(database.settings)).revision == "087_001"

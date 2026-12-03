@@ -80,7 +80,7 @@ from slaif_agent_site.review_worker.config import (
 )
 from slaif_agent_site.review_worker.discard_job import run_discard_job
 from slaif_agent_site.review_worker.freeze_job import run_freeze_job
-from test_agent_mutations import _reconcile_historical
+from test_agent_mutations import _disable_content_cow, _reconcile_historical
 from test_real_human_accept import (
     _accept_approval,
     _CowPoolAdapter,
@@ -906,7 +906,12 @@ async def test_discard_migration_round_trip(
         )
 
     # Final one-way re-upgrade to the head: lands the real current head
-    # (082) with the normal reconcile.
+    # (087_001) with the normal reconcile.  The forward crossing of
+    # 087_001 (the only revision with a content-table DDL) runs on the
+    # plain base table: the reconcile above enabled COW, so the test
+    # disables it for the crossing exactly like the other deep-loop
+    # fixtures; the normal reconcile re-enables it afterwards.
+    await _disable_content_cow(database)
     await run_migration(
         dsn, expected_database=database.name, operation="upgrade", revision="head"
     )
@@ -914,7 +919,7 @@ async def test_discard_migration_round_trip(
     async with owner_connection(dsn, expected_database=database.name) as owner:
         assert (
             await owner.fetchval("SELECT version_num FROM control.alembic_version")
-            == "086_001"
+            == "087_001"
         )
         assert (
             await owner.fetchval(

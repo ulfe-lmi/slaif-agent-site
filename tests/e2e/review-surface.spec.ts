@@ -2504,3 +2504,178 @@ test("review-surface-retained-field-patch-effects", async ({ page }) => {
 
   expect(failures(), "unexpected browser failure category").toEqual([]);
 });
+
+test("review-surface-human-field-writer-review-path", async ({ page }) => {
+  test.setTimeout(300_000);
+  const credential = secrets();
+  const project = composeProject();
+  const failures = observe(page);
+
+  await login(page, credential);
+  const siteId = await demoSiteId(page);
+
+  // L4 agent workspace + real capability (the established helpers).
+  const title = `083/20 human field review ${randomHex(4)}`;
+  const workspaceId = await createAgentWorkspace(
+    page,
+    siteId,
+    title,
+    "L4_SITE_ARCHITECT",
+  );
+  const token = await createCapability(page, siteId, workspaceId);
+  const agentHeaders = { Authorization: `Bearer ${token}` };
+
+  // 1. One type + one field through the public Agent API: the new row
+  //    starts with unknown origin (producer_operation_id is NULL).
+  const typeCreated = await page.request.post("/api/agent/v1/content-model/types", {
+    headers: { ...agentHeaders, "Idempotency-Key": crypto.randomUUID() },
+    data: {
+      key: "hf-review-article",
+      labels: { en: "HF review article" },
+      slug_pattern: "/hf-review-article/{slug}",
+    },
+  });
+  expect(typeCreated.status()).toBe(201);
+  const typeId = String(
+    ((await typeCreated.json()) as { record: { id: string } }).record.id,
+  );
+  const fieldCreated = await page.request.post(
+    `/api/agent/v1/content-model/types/${typeId}/fields`,
+    {
+      headers: { ...agentHeaders, "Idempotency-Key": crypto.randomUUID() },
+      data: { key: "hf-headline", label: "HF headline", field_type: "short_text" },
+    },
+  );
+  expect(fieldCreated.status()).toBe(201);
+  const fieldId = String(
+    ((await fieldCreated.json()) as { record: { id: string } }).record.id,
+  );
+  expect(fieldId).toMatch(/^[0-9a-f-]{36}$/i);
+
+  // Narrow owner-side inspection of the COW-effective row under the
+  // transaction session identity (one statement per call).
+  const effectiveField = (columns: string): string =>
+    psql(
+      project,
+      `WITH s AS (SELECT set_config('app.session_id','${workspaceId}',true))
+         SELECT ${columns} FROM content.field_definition
+         WHERE id = '${fieldId}'::uuid`,
+    );
+  expect(effectiveField("producer_operation_id IS NULL")).toBe("t");
+
+  // 2. A genuine Agent field PATCH: the decisive write stamps the
+  //    overlay row with its own trusted operation.
+  const agentPatched = await page.request.patch(
+    `/api/agent/v1/content-model/types/${typeId}/fields/${fieldId}`,
+    {
+      headers: { ...agentHeaders, "Idempotency-Key": crypto.randomUUID() },
+      data: { label: "HF agent patched", expected_definition_version: 1 },
+    },
+  );
+  expect(agentPatched.status()).toBe(200);
+  const agentPatchBody = (await agentPatched.json()) as {
+    operation_id: string;
+    record: { definition_version: number };
+  };
+  expect(agentPatchBody.operation_id).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(agentPatchBody.record.definition_version).toBe(2);
+  expect(effectiveField("producer_operation_id::text")).toBe(
+    agentPatchBody.operation_id,
+  );
+
+  // 3. Real human HTTP, Human-on-Agent: the session names the agent
+  //    workspace, so the one 040 writer lands in the workspace under
+  //    review.  The local compose admin (platform administrator) is
+  //    seeded through the same trusted human-session surface the OIDC
+  //    fixture users use.
+  const adminUserId = psql(
+    project,
+    `SELECT id::text FROM control.user_account
+      WHERE local_username_normalized = 'compose.admin'`,
+  );
+  expect(adminUserId).toMatch(/^[0-9a-f-]{36}$/i);
+  const session = seedHumanSession(project, adminUserId);
+  const humanPatched = await page.request.patch(
+    `/api/editor/v1/sites/${siteId}/content-model/fields/${fieldId}`,
+    {
+      headers: {
+        cookie: `${session.cookie}; ${session.csrfCookie}`,
+        "x-csrf-token": session.csrfToken,
+        "x-editor-workspace": workspaceId,
+        "Idempotency-Key": crypto.randomUUID(),
+      },
+      data: { label: "HF human reviewed" },
+    },
+  );
+  expect(humanPatched.status()).toBe(200);
+  const humanBody = (await humanPatched.json()) as Record<string, unknown>;
+  expect(Object.keys(humanBody).sort()).toEqual([
+    "cardinality",
+    "created_at",
+    "definition_version",
+    "field_type",
+    "id",
+    "key",
+    "label",
+    "localized",
+    "position",
+    "required",
+    "site_id",
+    "type_id",
+    "ui_options",
+    "updated_at",
+    "validation",
+  ]);
+  expect(humanBody.label).toBe("HF human reviewed");
+  expect(humanBody.definition_version).toBe(3);
+  // The human write cleared the Agent attribution on the effective row.
+  expect(effectiveField("producer_operation_id IS NULL")).toBe("t");
+
+  // 4. Real freeze + review: the approved public review path renders
+  //    the human field write.
+  const frozen = await freezeWorkspace(page, siteId, workspaceId);
+  expect(frozen.status).toBe(202);
+  expect(frozen.body).toMatchObject({ status: "FREEZING" });
+  await waitForReview(page, project, siteId, workspaceId);
+  expect(
+    psql(
+      project,
+      `SELECT count(*) FROM control.review_snapshot
+        WHERE workspace_id = '${workspaceId}'`,
+    ),
+  ).toBe("1");
+
+  // Frozen field document: exactly the 15 public keys, the human
+  // write reflected, and the internal key absent.
+  const frozenFieldsJson = psql(
+    project,
+    `SELECT payload->'content'->'fields' FROM control.review_snapshot
+      WHERE workspace_id = '${workspaceId}'::uuid`,
+  );
+  const frozenDocs = (
+    JSON.parse(frozenFieldsJson) as Array<Record<string, unknown>>
+  ).filter((doc) => doc.key === "hf-headline");
+  expect(frozenDocs.length).toBe(1);
+  const hfDoc = frozenDocs[0] as Record<string, unknown>;
+  expect(hfDoc.label).toBe("HF human reviewed");
+  expect(hfDoc.definition_version).toBe(3);
+  expect("producer_operation_id" in hfDoc).toBe(false);
+
+  // 5. The public review page over NGINX: the Fields family renders
+  //    the field with the human label, and the internal key never
+  //    reaches the public page.
+  await page.goto(`/admin/sites/${siteId}/workspaces/${workspaceId}/review`);
+  const diffRoot = page.locator("section.review-section").filter({
+    has: page.locator("h2#review-diff"),
+  });
+  await expect(
+    diffRoot.getByRole("heading", {
+      name: "Fields (added 1, modified 0, deleted 0)",
+    }),
+  ).toBeVisible();
+  await expect(diffRoot.getByText("hf-headline").first()).toBeVisible();
+  await expect(diffRoot.getByText("HF human reviewed")).toBeVisible();
+  expect(await page.locator("body").innerText()).not.toContain("producer_operation_id");
+
+  expect(failures(), "unexpected browser failure category").toEqual([]);
+});

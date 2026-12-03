@@ -57,7 +57,7 @@ from slaif_agent_site.review_worker.outbox_consumer import (
     evaluate_outbox_row,
     outbox_round_due,
 )
-from test_agent_mutations import _reconcile_historical
+from test_agent_mutations import _disable_content_cow, _reconcile_historical
 from test_real_human_accept import (
     _accept_approval,
     _age_heartbeat,
@@ -379,10 +379,15 @@ async def test_074_001_round_trip_proves_073_001_state(
         downgraded = await _cache_outbox_surface(owner)
     assert downgraded == baseline
 
-    # Final one-way re-upgrade: lands the real current head (079) with the
-    # normal reconcile.  The 077, 078 and 079 revisions add no
+    # Final one-way re-upgrade: lands the real current head (087_001)
+    # with the normal reconcile.  The 077, 078 and 079 revisions add no
     # cache_outbox object, so the query-proven outbox surface still
-    # equals the 076-era capture.
+    # equals the 076-era capture.  The forward crossing of 087_001
+    # (the only revision with a content-table DDL) runs on the plain
+    # base table: the reconcile above enabled COW, so the test
+    # disables it for the crossing exactly like the other deep-loop
+    # fixtures; the normal reconcile re-enables it afterwards.
+    await _disable_content_cow(database)
     await run_migration(
         dsn, expected_database=database.name, operation="upgrade", revision="head"
     )
@@ -390,7 +395,7 @@ async def test_074_001_round_trip_proves_073_001_state(
     async with owner_connection(dsn, expected_database=database.name) as owner:
         assert (
             await owner.fetchval("SELECT version_num FROM control.alembic_version")
-            == "086_001"
+            == "087_001"
         )
         restored = await _cache_outbox_surface(owner)
     assert restored == upgraded

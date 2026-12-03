@@ -664,9 +664,12 @@ async def test_083_18a_downgrade_empty_restores_exact_legacy_writer(
     """An EMPTY facts table rolls back the exact prior writer and grants."""
 
     database = agent_site_database
-    # Real migrations to the 086_001 head (fresh fixture is unmigrated).
-    await upgrade(database.settings)
-    await reconcile(database.settings)
+    # Real migrations to the released 086_001 head (fresh fixture is
+    # unmigrated): the 087_001 direct-downgrade ratchet makes every
+    # head at or above 087_001 a dead end for the raw chain under
+    # test, so this historical 085/086 subject is staged at its own
+    # released head.
+    _seed_token, seeded = await _seed(database, historical_head="086_001")
     async with _owner(database) as owner:
         head = await owner.fetchval(
             "SELECT version_num::text FROM control.alembic_version"
@@ -675,13 +678,11 @@ async def test_083_18a_downgrade_empty_restores_exact_legacy_writer(
     assert head == "086_001"
     assert int(facts_count) == 0
 
-    # Real product state arranged at the current head BEFORE the
-    # downgrade: the established seed plus one authorized
-    # workspace/capability and one canonical type/field.  Data only -
-    # no Agent field write - so the facts table stays empty, no
-    # retention row is ever captured, and the 086_001 and 085_001
-    # downgrades are legally allowed.
-    _seed_token, seeded = await _seed(database)
+    # Real product state arranged at the released head BEFORE the
+    # downgrade: one authorized workspace/capability and one
+    # canonical type/field.  Data only - no Agent field write - so
+    # the facts table stays empty, no retention row is ever captured,
+    # and the 086_001 and 085_001 downgrades are legally allowed.
     _legacy_token, legacy_workspace_id = await _workspace_capability(
         database,
         seeded,
@@ -854,7 +855,7 @@ async def test_083_18a_downgrade_empty_restores_exact_legacy_writer(
     assert "field_definition_patch_row_effect" in writer_def
     _assert_exact_writer_grant_surface(surface)
 
-    # Re-upgrade the final step to the current head (086_001) and
+    # Re-upgrade the final step to the released 086_001 head and
     # restore the retained field definition patch effect surface.
     await run_migration(
         database.settings.resolved_owner_dsn(),
@@ -887,12 +888,13 @@ async def test_083_18a_downgrade_recorded_facts_ratchet(
     """Recorded facts refuse the downgrade before any effect (two levels)."""
 
     database = agent_site_database
-    await upgrade(database.settings)
-    await reconcile(database.settings)
 
-    # One real seed in this disposable fixture: two decisive field
-    # PATCH facts at the 086_001 head.
-    await seed_field_input_pair(database)
+    # One real seed in this disposable fixture at the released
+    # 086_001 head: two decisive field PATCH facts.  The 087_001
+    # direct-downgrade ratchet makes every head at or above 087_001 a
+    # dead end for the raw chain under test, so the subject is staged
+    # at its own released head.
+    await seed_field_input_pair(database, historical_head="086_001")
     async with _owner(database) as owner:
         before_head = await owner.fetchval(
             "SELECT version_num::text FROM control.alembic_version"

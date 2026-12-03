@@ -2787,7 +2787,12 @@ async def test_facts_authority_boundaries_and_downgrade_ratchet(
 
     database = agent_site_database
     media_root = tmp_path / "media"
-    ids = await _seed_site(database, media_root=media_root, with_ops=False)
+    # The 087_001 direct-downgrade ratchet makes every head at or
+    # above 087_001 a dead end for the raw chain under test, so this
+    # historical 080 subject is staged at its own released head.
+    ids = await _seed_site(
+        database, media_root=media_root, with_ops=False, historical_head="086_001"
+    )
     heading: UUID = ids["heading_id"]
 
     # 1. Real logins: every runtime role is denied on the facts table

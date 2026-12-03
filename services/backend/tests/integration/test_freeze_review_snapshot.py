@@ -131,7 +131,7 @@ from slaif_agent_site.review_worker.snapshot import (
     build_snapshot_document,
     canonical_json,
 )
-from test_agent_mutations import _expected_head_override
+from test_agent_mutations import _expected_head_override, _reconcile_historical
 from test_real_human_accept import (
     _accept_approval,
     _claim_accept,
@@ -5774,9 +5774,11 @@ async def test_v1_stored_workflow_read_refusal_discard_recreation(
     test-local seam counts real MediaBoundary.finalize calls: ZERO
     after each refusal, exactly one (site/workspace-scoped) after the
     successful reapplication (nonvacuous observer).  The final one-way
-    upgrade to the actual current head (076_001, then 077_001, which
-    adds no row or version family to the compared tables) keeps the
-    v1 row byte-identical.  The honest
+    upgrade to the released 086_001 head (076_001 through 086_001
+    add no content-table DDL, so the pending COW overlay stays in
+    place) keeps the v1 row byte-identical; the current-head
+    087_001 crossing is proven by the dedicated 087 quiesced-operator
+    test.  The honest
     limited read (071 read model) reports the stored v1 facts
     without reinterpretation; the 076 v2-supported-format gate
     refuses the frozen render; the real accept is refused with the
@@ -6030,14 +6032,18 @@ async def test_v1_stored_workflow_read_refusal_discard_recreation(
     ws_v1_uuid = UUID(ws_v1)
     snap_v1 = UUID(str(v1_snap_id))
 
-    # --- final one-way upgrade to the actual current head ---------------
-    # (076_001 then 077_001; 077 replaces/adds media functions only,
-    # with no table DDL, so the v1 row and the compared legacy rows
-    # keep identity, excluding exactly the 076-added columns below.)
+    # --- final one-way upgrade to the released 086_001 head ------------
+    # (076_001 through 086_001; 077 replaces/adds media functions only,
+    # and no revision in the crossing adds content-table DDL, so the
+    # pending COW overlay stays in place and the v1 row and the
+    # compared legacy rows keep identity, excluding exactly the
+    # 076-added columns below.  The 087_001 crossing is content-table
+    # DDL and requires the quiesced operator path, proven in the
+    # dedicated 087 test; it is never crossed raw with live COW.)
     await run_migration(
-        dsn, expected_database=db_name, operation="upgrade", revision="head"
+        dsn, expected_database=db_name, operation="upgrade", revision="086_001"
     )
-    await reconcile(database.settings)
+    await _reconcile_historical(database, "086_001")
     async with owner_connection(dsn, expected_database=db_name) as owner:
         assert await owner.fetchval(_RT_SNAPSHOT_ROW_BYTES, ws_v1) == v1_row_bytes
         assert (
