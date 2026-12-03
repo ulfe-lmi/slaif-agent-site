@@ -1129,6 +1129,7 @@ async def _reach_retained_two_snapshots(
     media_root: Path,
     pool: Any,
     boundary: MediaBoundary,
+    historical_head: str | None = None,
 ) -> dict[str, Any]:
     """W and X edit one heading at A; X publishes B; W's A approval
     fails SITE_REVISION_CHANGED; W re-reviews to B.  Returns the W
@@ -1136,7 +1137,12 @@ async def _reach_retained_two_snapshots(
     left FREEZING (re-review in flight) when ``leave_freezing`` is
     True (the worker run is the caller's)."""
 
-    ids = await _seed_site(database, media_root=media_root, with_ops=False)
+    ids = await _seed_site(
+        database,
+        media_root=media_root,
+        with_ops=False,
+        historical_head=historical_head,
+    )
     owner_dsn = database.settings.resolved_owner_dsn()
     site_id = ids["site_id"]
     delegator_id = ids["delegator_id"]
@@ -1285,6 +1291,11 @@ async def test_re_review_downgrade_refuses_multi_snapshot_atomic(
             media_root=media_root,
             pool=pool,
             boundary=boundary,
+            # The 087_001 direct-downgrade ratchet makes every head
+            # at or above 087_001 a dead end for the raw chain under
+            # test, so this historical 082 subject is staged at its
+            # own released head.
+            historical_head="086_001",
         )
         w_ws = facts["w_ws"]
         assert (await _workspace_state(database, w_ws))[0] == "FREEZING"
@@ -1447,7 +1458,12 @@ async def test_re_review_downgrade_safe_rollback_single_snapshot(
     preserved."""
 
     database = agent_site_database
-    ids = await _seed_site(database, media_root=None, with_ops=False)
+    # The 087_001 direct-downgrade ratchet makes every head at or
+    # above 087_001 a dead end for the raw chain under test, so this
+    # historical 082 subject is staged at its own released head.
+    ids = await _seed_site(
+        database, media_root=None, with_ops=False, historical_head="086_001"
+    )
     pool = await _worker_pool(database)
     owner_dsn = database.settings.resolved_owner_dsn()
     try:

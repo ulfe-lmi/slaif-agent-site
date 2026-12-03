@@ -1442,7 +1442,10 @@ async def test_retention_authority_boundaries_and_downgrade(
 
     database = agent_site_database
     media_root = tmp_path / "media"
-    facts = await seed_field_input_pair(database)
+    # The 087_001 direct-downgrade ratchet makes every head at or
+    # above 087_001 a dead end for the raw chain under test, so this
+    # historical 086 subject is staged at its own released head.
+    facts = await seed_field_input_pair(database, historical_head="086_001")
     pool = await _worker_pool(database)
     boundary = MediaBoundary(settings=_media_settings(database, media_root))
     try:

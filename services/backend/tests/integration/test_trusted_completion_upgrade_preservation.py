@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unittest.mock
 import uuid
 from pathlib import Path
 from typing import Any
@@ -1686,6 +1687,23 @@ async def _upgrade_historical(database: AgentSiteDatabase, head: str) -> Any:
         return await reconcile(database.settings)
 
 
+async def _run_migration_pin_086(*args: Any, **kwargs: Any) -> None:
+    """TEST-ONLY historical target pin for the closed 086 stage.
+
+    Delegates to the REAL slaif_agent_site.db.migrations.run_migration
+    unchanged, except that the operator upgrade() invocation's Alembic
+    target ``revision="head"`` (currently 087_001) is pinned to the
+    EXPLICIT released 086_001 revision for this fixture stage.  The
+    real admission preflight, COW disable and 086_001 Alembic body are
+    all untouched.  Historical fixture only: not a production 086
+    target feature; the mock.patch scope restores the original
+    immediately on context exit (even on failure).
+    """
+    if kwargs.get("operation") == "upgrade" and kwargs.get("revision") == "head":
+        kwargs = {**kwargs, "revision": "086_001"}
+    await run_migration(*args, **kwargs)
+
+
 async def _manifest_row_count(database: AgentSiteDatabase) -> int:
     async with owner_connection(
         database.settings.resolved_owner_dsn(), expected_database=database.name
@@ -1839,9 +1857,20 @@ async def test_quiescent_078_to_079_upgrade_preserves_history(
         )
     assert manifest_absent is True
 
-    # Normal quiescent operator upgrade to the current head.
-    await upgrade(database.settings)
-    result = await reconcile(database.settings)
+    # Normal quiescent operator upgrade to the released 086_001 head
+    # (test-only target pin: the 087_001 direct-downgrade ratchet makes
+    # the current head a dead end for the raw chain under test, so the
+    # historical 081-ratchet subject is staged at the released head).
+    # The real production reconcile is then run under the module's
+    # established test-only expected-head seam (the same one
+    # _upgrade_historical uses), which supplies only the released
+    # 086_001 head to the otherwise unchanged reconcile.
+    with unittest.mock.patch.object(
+        bootstrap_service, "run_migration", _run_migration_pin_086
+    ):
+        await upgrade(database.settings)
+    with _expected_head_override("086_001"):
+        result = await reconcile(database.settings)
     assert result.safe
     assert result.revision == "086_001"
 

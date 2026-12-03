@@ -1474,3 +1474,93 @@ unknown named snapshots, the malformed 422) and the
 side-effect-free fingerprint with the 405s. The pointer-move and
 terminal-cleanup story is proven natively by the lifecycle test
 above.
+
+## Field revision producer (083/20)
+
+The field revision producer increment (083/20, revision `087_001`)
+establishes the internal write-side identity on the effective field
+row. The focused `test_field_revision_producer.py` module adds seven
+real native tests on the disposable cluster:
+
+- The documented quiesced operator transition on a populated
+  released `086_001` schema: the real freeze/accept/discard
+  lifecycle drains the pair (the operator gate's own public check
+  sees no pending operation in any non-terminal workspace), the
+  operator `upgrade()` + `reconcile()` install the revision, and the
+  prior canonical rows, retained snapshot and retention bytes, 085
+  facts, readiness (HARDENED, validated) and the exact bounded
+  writer grant surface survive byte-identical; the new column is
+  nullable with no default, the historical stamps start NULL, the
+  COW view carries the column, and a subsequent genuine Agent
+  label-only PATCH on a fresh workspace stamps the trusted operation
+  identity on the overlay row (the canonical row untouched, the
+  exact 15-key public read shape preserved, the 085 fact exact).
+- The pending-work refusal: a prepared `086_001` workspace with
+  pending COW operations refuses the operator upgrade (`cannot
+  upgrade while a workspace has pending COW operations`) before any
+  effect (head, COW, canonical rows, facts and workspace statuses
+  exactly as found).
+- The equal-counter sibling proof: two independent genuine PATCHes
+  on one initial field, both driven with the same `localized`
+  boolean through the fixture's opt-in same-value mode, end at the
+  same counter and the same localized value yet carry different
+  exact trusted operation UUIDs on their actual effective overlay
+  rows (owner-side inspection under the transaction session
+  identity); uncovered fields stay NULL; the canonical row is
+  untouched pre-publication; and one real freeze/accept publication
+  is the only path by which a stamp reaches the canonical row, with
+  the sibling overlay and lifecycle state isolated.
+- The human Editor clear: after a real publication, both the
+  ordinary Human (the resolved human workspace, whose base image
+  inherits the canonical stamp) and the Human-on-Agent request
+  contexts (the header-named agent workspace) reach the one 040
+  writer through real Editor HTTP, and each successful write clears
+  any previous Agent attribution on the effective COW row (the
+  change row that actually received the write carries a NULL stamp
+  with the exact counter advance, while the exact 15-key wire shape
+  is preserved).  The frozen foundation 0.2.1 overlay view
+  projects a NULL change-row column as the base value, so the
+  cleared state is not view-visible over a stamped canonical row
+  until it is published; the test therefore asserts the clear on
+  the effective row and then publishes the Human-on-Agent workspace
+  through one real freeze + accept, which is the asserted only path
+  by which the cleared row reaches canonical (the unconditional
+  promotion copies the effective row verbatim, the immutable frozen
+  document carries the cleared image under the exact public shape,
+  the sibling overlay keeps its own stamp, and no 085 fact is left
+  by either human write).
+- The existing stale refusal, exact idempotent replay, and the real
+  late 078-journal fault: the stale write leaves the overlay stamp
+  and counter unchanged; the replay returns the stored body with the
+  same operation and no new stamp or fact; the fixture-owned late
+  fault on the 078 journal insert (dropped in finally) rolls back
+  the whole transaction (no stamp, no fact, no completion, no
+  retained reservation), and the same-key, same-payload retry
+  records exactly once with a fresh stamp and the exact write-time
+  fact image.
+- The serializer shapes over a stamped prior value (the canonical
+  row carrying a real Agent stamp): the Agent GET/LIST and Editor
+  field responses are exactly the 15 public keys; the 076 frozen
+  field documents of a real freeze are exactly the 15 explicit keys
+  for every field; and the deployed 082 read model's added, modified
+  and deleted field shapes (a new field, a deleted field, and a
+  label-only mutation over the stamped prior value) expose exactly
+  the changed public keys, with the internal key absent from every
+  shape and from the serialized family text.
+- The unconditional downgrade ratchet: the direct one-step Alembic
+  downgrade (and a deep direct downgrade crossing it) refuses before
+  any effect (`FIELD_REVISION_PRODUCER_DOWNGRADE_UNSUPPORTED`,
+  P0001) on every state, with head and rows exactly as found; the
+  operator downgrade chain stays behind the existing 081
+  retained-heading ratchet first; and the grant boundaries hold (no
+  column-level privileges, no new function overloads, the two
+  bounded writers keep their exact EXECUTE surface).
+
+The module runs unfiltered as the fourteenth exact module path of
+the trusted mutation-completion (TC) command in the existing
+PostgreSQL 14..18 Group B children, with no `-k` selection. The
+historical direct-downgrade subjects whose raw re-upgrade crosses
+the new physical revision stage their fixture state at the released
+head (or narrow the re-upgrade to the released revision) with the
+real COW overlay preserved where the test subject requires it, and
+their original assertions are preserved.

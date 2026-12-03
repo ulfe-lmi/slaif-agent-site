@@ -43,15 +43,17 @@ from slaif_agent_site.agent_api.app import create_app as create_agent_app
 from slaif_agent_site.bootstrap.service import (
     BootstrapStateError,
     downgrade,
-    reconcile,
-    upgrade,
 )
 from slaif_agent_site.config import ServiceSettings
 from slaif_agent_site.db.connections import owner_connection
 from slaif_agent_site.db.migrations import run_migration
 from slaif_agent_site.review_worker.accept_job import MediaBoundary, run_accept_job
 from sqlalchemy.exc import DBAPIError
-from test_agent_mutations import _agent_settings, _workspace_capability
+from test_agent_mutations import (
+    _agent_settings,
+    _reconcile_historical,
+    _workspace_capability,
+)
 from test_freeze_review_snapshot import (
     _claim_accept_job,
     _freeze_claim_run,
@@ -633,21 +635,32 @@ async def test_083_16a_downgrade_safe_conditional_and_restore(
 ) -> None:
     """Empty tables roll back the exact legacy bodies step by step.
 
-    From the current head the empty 086_001, 085_001 and 084_001
+    From the released 086_001 head the empty 086_001, 085_001 and
+    084_001
     steps drop only their own artifacts, the 083_001 step restores
     the exact legacy body, which still serves a real create, and
-    the re-upgrade restores every surface to the current head.
+    the re-upgrade restores every surface to the released 086_001
+    head.
     The recorded-facts ratchet is proven in its own fresh-head
     test so this fixture's real legacy pending view work never
     meets the operator upgrade gate.
     """
 
     database = agent_site_database
-    # Real migrations to the 086_001 head (fresh fixture is unmigrated).
-    await upgrade(database.settings)
-    await reconcile(database.settings)
+    # Real migrations to the released 086_001 head (fresh fixture is
+    # unmigrated): the 087_001 direct-downgrade ratchet makes every
+    # head at or above 087_001 a dead end for the raw chain under
+    # test, so this historical 082-085 subject is staged at its own
+    # released head.
+    await run_migration(
+        database.settings.resolved_owner_dsn(),
+        expected_database=database.name,
+        operation="upgrade",
+        revision="086_001",
+    )
+    await _reconcile_historical(database, "086_001")
 
-    # The current head sits three revisions above the targeted
+    # The released head sits three revisions above the targeted
     # 083_001 contract.  With EMPTY 086/084 retention tables and an
     # EMPTY field-definition facts table the 086_001, 085_001 and
     # 084_001 downgrade steps are safe: each drops only its own
@@ -784,7 +797,7 @@ async def test_083_16a_downgrade_safe_conditional_and_restore(
     assert effects_back is True
     assert "WITH prior AS" in str(definer)
 
-    # Re-upgrade the final step to the current head (086_001) and
+    # Re-upgrade the final step to the released 086_001 head and
     # restore the retained field definition patch effect surface.
     await run_migration(
         database.settings.resolved_owner_dsn(),
@@ -816,7 +829,8 @@ async def test_083_16a_downgrade_recorded_facts_ratchet(
 ) -> None:
     """Recorded 083_001 facts ratchet the direct downgrade chain.
 
-    The fresh fixture starts at the current head: the real seed's
+    The fresh fixture starts at the released 086_001 head: the real
+    seed's
     field PATCHes record exactly the two decisive 085 facts and the
     real collection-view writes record the two 083_001 facts.  The
     operator path refuses first (081 guard); the direct downgrade to
@@ -826,9 +840,11 @@ async def test_083_16a_downgrade_recorded_facts_ratchet(
     exactly as found."""
 
     database = agent_site_database
-    # Real migrations to the 086_001 head (fresh fixture is
-    # unmigrated; the seed's operator upgrade is a no-op at head).
-    facts = await seed_field_input_pair(database)
+    # Real migrations to the released 086_001 head (fresh fixture is
+    # unmigrated): the 087_001 direct-downgrade ratchet makes every
+    # head at or above 087_001 a dead end for the raw chain under
+    # test, so the subject is staged at its own released head.
+    facts = await seed_field_input_pair(database, historical_head="086_001")
     async with _owner(database) as owner:
         before_head = await owner.fetchval(
             "SELECT version_num::text FROM control.alembic_version"
